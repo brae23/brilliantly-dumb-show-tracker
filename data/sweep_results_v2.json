@@ -1,0 +1,647 @@
+[
+  {
+    "window_size": 1,
+    "breakpoint_percentile": 90.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 523,
+      "semantic_splits": 496,
+      "max_tokens_splits": 27,
+      "semantic_split_ratio": 94.83747609942638,
+      "avg_tokens": 115.4168260038241,
+      "p95_tokens": 384.9,
+      "max_chunk_tokens": 399
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 185,
+        "semantic_splits": 175,
+        "max_tokens_splits": 10,
+        "semantic_split_ratio": 94.5945945945946,
+        "avg_tokens": 119.38378378378378,
+        "p95_tokens": 391.19999999999993,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 174,
+        "semantic_splits": 168,
+        "max_tokens_splits": 6,
+        "semantic_split_ratio": 96.55172413793103,
+        "avg_tokens": 106.54022988505747,
+        "p95_tokens": 340.3499999999999,
+        "max_chunk_tokens": 398
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 164,
+        "semantic_splits": 153,
+        "max_tokens_splits": 11,
+        "semantic_split_ratio": 93.29268292682927,
+        "avg_tokens": 120.35975609756098,
+        "p95_tokens": 386.7,
+        "max_chunk_tokens": 399
+      }
+    }
+  },
+  {
+    "window_size": 1,
+    "breakpoint_percentile": 93.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 392,
+      "semantic_splits": 349,
+      "max_tokens_splits": 43,
+      "semantic_split_ratio": 89.03061224489795,
+      "avg_tokens": 153.98469387755102,
+      "p95_tokens": 395.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 141,
+        "semantic_splits": 123,
+        "max_tokens_splits": 18,
+        "semantic_split_ratio": 87.2340425531915,
+        "avg_tokens": 156.645390070922,
+        "p95_tokens": 398.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 129,
+        "semantic_splits": 118,
+        "max_tokens_splits": 11,
+        "semantic_split_ratio": 91.47286821705426,
+        "avg_tokens": 143.70542635658916,
+        "p95_tokens": 394.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 122,
+        "semantic_splits": 108,
+        "max_tokens_splits": 14,
+        "semantic_split_ratio": 88.52459016393442,
+        "avg_tokens": 161.77868852459017,
+        "p95_tokens": 393.95,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 1,
+    "breakpoint_percentile": 95.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 314,
+      "semantic_splits": 250,
+      "max_tokens_splits": 64,
+      "semantic_split_ratio": 79.61783439490446,
+      "avg_tokens": 192.23566878980893,
+      "p95_tokens": 398.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 112,
+        "semantic_splits": 88,
+        "max_tokens_splits": 24,
+        "semantic_split_ratio": 78.57142857142857,
+        "avg_tokens": 197.21428571428572,
+        "p95_tokens": 398.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 102,
+        "semantic_splits": 85,
+        "max_tokens_splits": 17,
+        "semantic_split_ratio": 83.33333333333334,
+        "avg_tokens": 181.73529411764707,
+        "p95_tokens": 398.95,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 100,
+        "semantic_splits": 77,
+        "max_tokens_splits": 23,
+        "semantic_split_ratio": 77.0,
+        "avg_tokens": 197.37,
+        "p95_tokens": 396.0,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 1,
+    "breakpoint_percentile": 96.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 278,
+      "semantic_splits": 200,
+      "max_tokens_splits": 78,
+      "semantic_split_ratio": 71.94244604316546,
+      "avg_tokens": 217.12589928057554,
+      "p95_tokens": 398.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 101,
+        "semantic_splits": 71,
+        "max_tokens_splits": 30,
+        "semantic_split_ratio": 70.29702970297029,
+        "avg_tokens": 218.69306930693068,
+        "p95_tokens": 398.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 89,
+        "semantic_splits": 69,
+        "max_tokens_splits": 20,
+        "semantic_split_ratio": 77.52808988764045,
+        "avg_tokens": 208.26966292134833,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 88,
+        "semantic_splits": 60,
+        "max_tokens_splits": 28,
+        "semantic_split_ratio": 68.18181818181817,
+        "avg_tokens": 224.2840909090909,
+        "p95_tokens": 397.65,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 1,
+    "breakpoint_percentile": 97.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 240,
+      "semantic_splits": 151,
+      "max_tokens_splits": 89,
+      "semantic_split_ratio": 62.916666666666664,
+      "avg_tokens": 251.49166666666667,
+      "p95_tokens": 399.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 88,
+        "semantic_splits": 54,
+        "max_tokens_splits": 34,
+        "semantic_split_ratio": 61.36363636363637,
+        "avg_tokens": 250.97727272727272,
+        "p95_tokens": 398.0,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 76,
+        "semantic_splits": 52,
+        "max_tokens_splits": 24,
+        "semantic_split_ratio": 68.42105263157895,
+        "avg_tokens": 243.89473684210526,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 76,
+        "semantic_splits": 45,
+        "max_tokens_splits": 31,
+        "semantic_split_ratio": 59.210526315789465,
+        "avg_tokens": 259.6842105263158,
+        "p95_tokens": 398.25,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 2,
+    "breakpoint_percentile": 90.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 526,
+      "semantic_splits": 497,
+      "max_tokens_splits": 29,
+      "semantic_split_ratio": 94.48669201520913,
+      "avg_tokens": 114.77376425855513,
+      "p95_tokens": 384.0,
+      "max_chunk_tokens": 399
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 185,
+        "semantic_splits": 176,
+        "max_tokens_splits": 9,
+        "semantic_split_ratio": 95.13513513513514,
+        "avg_tokens": 119.3945945945946,
+        "p95_tokens": 383.79999999999995,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 176,
+        "semantic_splits": 169,
+        "max_tokens_splits": 7,
+        "semantic_split_ratio": 96.02272727272727,
+        "avg_tokens": 105.33522727272727,
+        "p95_tokens": 371.0,
+        "max_chunk_tokens": 399
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 165,
+        "semantic_splits": 152,
+        "max_tokens_splits": 13,
+        "semantic_split_ratio": 92.12121212121212,
+        "avg_tokens": 119.66060606060606,
+        "p95_tokens": 390.0,
+        "max_chunk_tokens": 399
+      }
+    }
+  },
+  {
+    "window_size": 2,
+    "breakpoint_percentile": 93.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 396,
+      "semantic_splits": 349,
+      "max_tokens_splits": 47,
+      "semantic_split_ratio": 88.13131313131312,
+      "avg_tokens": 152.43686868686868,
+      "p95_tokens": 395.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 138,
+        "semantic_splits": 123,
+        "max_tokens_splits": 15,
+        "semantic_split_ratio": 89.13043478260869,
+        "avg_tokens": 160.05072463768116,
+        "p95_tokens": 394.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 132,
+        "semantic_splits": 119,
+        "max_tokens_splits": 13,
+        "semantic_split_ratio": 90.15151515151516,
+        "avg_tokens": 140.42424242424244,
+        "p95_tokens": 391.0,
+        "max_chunk_tokens": 399
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 126,
+        "semantic_splits": 107,
+        "max_tokens_splits": 19,
+        "semantic_split_ratio": 84.92063492063492,
+        "avg_tokens": 156.68253968253967,
+        "p95_tokens": 395.75,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 2,
+    "breakpoint_percentile": 95.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 314,
+      "semantic_splits": 248,
+      "max_tokens_splits": 66,
+      "semantic_split_ratio": 78.98089171974523,
+      "avg_tokens": 192.23566878980893,
+      "p95_tokens": 398.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 112,
+        "semantic_splits": 87,
+        "max_tokens_splits": 25,
+        "semantic_split_ratio": 77.67857142857143,
+        "avg_tokens": 197.20535714285714,
+        "p95_tokens": 397.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 102,
+        "semantic_splits": 85,
+        "max_tokens_splits": 17,
+        "semantic_split_ratio": 83.33333333333334,
+        "avg_tokens": 181.72549019607843,
+        "p95_tokens": 396.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 100,
+        "semantic_splits": 76,
+        "max_tokens_splits": 24,
+        "semantic_split_ratio": 76.0,
+        "avg_tokens": 197.39,
+        "p95_tokens": 399.05,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 2,
+    "breakpoint_percentile": 96.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 275,
+      "semantic_splits": 200,
+      "max_tokens_splits": 75,
+      "semantic_split_ratio": 72.72727272727273,
+      "avg_tokens": 219.49818181818182,
+      "p95_tokens": 399.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 97,
+        "semantic_splits": 70,
+        "max_tokens_splits": 27,
+        "semantic_split_ratio": 72.16494845360825,
+        "avg_tokens": 227.70103092783506,
+        "p95_tokens": 397.0,
+        "max_chunk_tokens": 399
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 90,
+        "semantic_splits": 68,
+        "max_tokens_splits": 22,
+        "semantic_split_ratio": 75.55555555555556,
+        "avg_tokens": 205.95555555555555,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 88,
+        "semantic_splits": 62,
+        "max_tokens_splits": 26,
+        "semantic_split_ratio": 70.45454545454545,
+        "avg_tokens": 224.3068181818182,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 2,
+    "breakpoint_percentile": 97.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 241,
+      "semantic_splits": 152,
+      "max_tokens_splits": 89,
+      "semantic_split_ratio": 63.07053941908713,
+      "avg_tokens": 250.47302904564316,
+      "p95_tokens": 399.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 85,
+        "semantic_splits": 53,
+        "max_tokens_splits": 32,
+        "semantic_split_ratio": 62.35294117647059,
+        "avg_tokens": 259.88235294117646,
+        "p95_tokens": 398.8,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 80,
+        "semantic_splits": 52,
+        "max_tokens_splits": 28,
+        "semantic_split_ratio": 65.0,
+        "avg_tokens": 231.7,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 76,
+        "semantic_splits": 47,
+        "max_tokens_splits": 29,
+        "semantic_split_ratio": 61.8421052631579,
+        "avg_tokens": 259.7105263157895,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 3,
+    "breakpoint_percentile": 90.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 524,
+      "semantic_splits": 492,
+      "max_tokens_splits": 32,
+      "semantic_split_ratio": 93.89312977099237,
+      "avg_tokens": 115.20038167938931,
+      "p95_tokens": 386.84999999999997,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 184,
+        "semantic_splits": 173,
+        "max_tokens_splits": 11,
+        "semantic_split_ratio": 94.02173913043478,
+        "avg_tokens": 120.04347826086956,
+        "p95_tokens": 391.09999999999997,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 176,
+        "semantic_splits": 167,
+        "max_tokens_splits": 9,
+        "semantic_split_ratio": 94.88636363636364,
+        "avg_tokens": 105.32954545454545,
+        "p95_tokens": 382.25,
+        "max_chunk_tokens": 399
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 164,
+        "semantic_splits": 152,
+        "max_tokens_splits": 12,
+        "semantic_split_ratio": 92.6829268292683,
+        "avg_tokens": 120.35975609756098,
+        "p95_tokens": 390.85,
+        "max_chunk_tokens": 399
+      }
+    }
+  },
+  {
+    "window_size": 3,
+    "breakpoint_percentile": 93.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 391,
+      "semantic_splits": 348,
+      "max_tokens_splits": 43,
+      "semantic_split_ratio": 89.00255754475704,
+      "avg_tokens": 154.383631713555,
+      "p95_tokens": 395.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 140,
+        "semantic_splits": 124,
+        "max_tokens_splits": 16,
+        "semantic_split_ratio": 88.57142857142857,
+        "avg_tokens": 157.77142857142857,
+        "p95_tokens": 395.09999999999997,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 128,
+        "semantic_splits": 117,
+        "max_tokens_splits": 11,
+        "semantic_split_ratio": 91.40625,
+        "avg_tokens": 144.8203125,
+        "p95_tokens": 393.95,
+        "max_chunk_tokens": 399
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 123,
+        "semantic_splits": 107,
+        "max_tokens_splits": 16,
+        "semantic_split_ratio": 86.99186991869918,
+        "avg_tokens": 160.47967479674796,
+        "p95_tokens": 394.79999999999995,
+        "max_chunk_tokens": 399
+      }
+    }
+  },
+  {
+    "window_size": 3,
+    "breakpoint_percentile": 95.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 313,
+      "semantic_splits": 249,
+      "max_tokens_splits": 64,
+      "semantic_split_ratio": 79.55271565495208,
+      "avg_tokens": 192.85623003194888,
+      "p95_tokens": 397.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 112,
+        "semantic_splits": 89,
+        "max_tokens_splits": 23,
+        "semantic_split_ratio": 79.46428571428571,
+        "avg_tokens": 197.21428571428572,
+        "p95_tokens": 397.0,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 103,
+        "semantic_splits": 85,
+        "max_tokens_splits": 18,
+        "semantic_split_ratio": 82.52427184466019,
+        "avg_tokens": 179.97087378640776,
+        "p95_tokens": 395.9,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 98,
+        "semantic_splits": 75,
+        "max_tokens_splits": 23,
+        "semantic_split_ratio": 76.53061224489795,
+        "avg_tokens": 201.41836734693877,
+        "p95_tokens": 396.15,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 3,
+    "breakpoint_percentile": 96.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 269,
+      "semantic_splits": 199,
+      "max_tokens_splits": 70,
+      "semantic_split_ratio": 73.97769516728626,
+      "avg_tokens": 224.39405204460965,
+      "p95_tokens": 396.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 97,
+        "semantic_splits": 71,
+        "max_tokens_splits": 26,
+        "semantic_split_ratio": 73.19587628865979,
+        "avg_tokens": 227.71134020618555,
+        "p95_tokens": 397.0,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 89,
+        "semantic_splits": 69,
+        "max_tokens_splits": 20,
+        "semantic_split_ratio": 77.52808988764045,
+        "avg_tokens": 208.26966292134833,
+        "p95_tokens": 395.6,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 83,
+        "semantic_splits": 59,
+        "max_tokens_splits": 24,
+        "semantic_split_ratio": 71.08433734939759,
+        "avg_tokens": 237.80722891566265,
+        "p95_tokens": 396.0,
+        "max_chunk_tokens": 400
+      }
+    }
+  },
+  {
+    "window_size": 3,
+    "breakpoint_percentile": 97.0,
+    "max_tokens": 400,
+    "aggregate": {
+      "total_chunks": 238,
+      "semantic_splits": 151,
+      "max_tokens_splits": 87,
+      "semantic_split_ratio": 63.4453781512605,
+      "avg_tokens": 253.61764705882354,
+      "p95_tokens": 398.0,
+      "max_chunk_tokens": 400
+    },
+    "per_episode": {
+      "9J3Ro9_JmWc": {
+        "total_chunks": 87,
+        "semantic_splits": 54,
+        "max_tokens_splits": 33,
+        "semantic_split_ratio": 62.06896551724138,
+        "avg_tokens": 253.8735632183908,
+        "p95_tokens": 397.7,
+        "max_chunk_tokens": 400
+      },
+      "_1w58cGEWXE": {
+        "total_chunks": 77,
+        "semantic_splits": 52,
+        "max_tokens_splits": 25,
+        "semantic_split_ratio": 67.53246753246754,
+        "avg_tokens": 240.72727272727272,
+        "p95_tokens": 399.0,
+        "max_chunk_tokens": 400
+      },
+      "JOGp33CG9Sc": {
+        "total_chunks": 74,
+        "semantic_splits": 45,
+        "max_tokens_splits": 29,
+        "semantic_split_ratio": 60.810810810810814,
+        "avg_tokens": 266.72972972972974,
+        "p95_tokens": 397.35,
+        "max_chunk_tokens": 399
+      }
+    }
+  }
+]

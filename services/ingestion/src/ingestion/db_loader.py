@@ -1,0 +1,243 @@
+"""Embed locked HybridSemanticChunker chunks and load them into Neon PostgreSQL (pgvector).
+
+Usage:
+  cd services/ingestion
+  $env:DATABASE_URL = "postgresql://user:pass@ep-xxx.us-east-2.aws.neon.tech/neondb?sslmode=require"
+  $env:OPENAI_API_KEY = "sk-..."
+  uv run load-db --init-schema --create-hnsw-index
+"""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import psycopg
+from openai import OpenAI
+from pgvector.psycopg import register_vector
+
+from ingestion.chunker import HybridSemanticChunker
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_SAMPLES_DIR = REPO_ROOT / "data" / "samples"
+SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
+EMBEDDING_MODEL = "text-embedding-3-small"
+EMBEDDING_BATCH_SIZE = 500
+
+
+def _embed_texts(
+    client: OpenAI,
+    texts: List[str],
+    model: str = EMBEDDING_MODEL,
+    batch_size: int = EMBEDDING_BATCH_SIZE,
+) -> List[List[float]]:
+    embeddings: List[List[float]] = []
+    total_batches = math.ceil(len(texts) / batch_size)
+    for batch_idx in range(total_batches):
+        start = batch_idx * batch_size
+        end = start + batch_size
+        batch = texts[start:end]
+        print(
+            f"  Embedding chunk batch {batch_idx + 1}/{total_batches} "
+            f"({len(batch)} chunks) with {model}..."
+        )
+        response = client.embeddings.create(model=model, input=batch)
+        embeddings.extend(item.embedding for item in response.data)
+    return embeddings
+
+
+def init_schema(conn: psycopg.Connection) -> None:
+    schema_sql = (SQL_DIR / "001_init_pgvector_schema.sql").read_text(encoding="utf-8")
+    with conn.cursor() as cur:
+        cur.execute(schema_sql)
+    conn.commit()
+    print("Initialized pgvector schema (episodes, chunks, relational indexes).")
+
+
+def create_hnsw_index(conn: psycopg.Connection) -> None:
+    index_sql = (SQL_DIR / "002_create_hnsw_index.sql").read_text(encoding="utf-8")
+    with conn.cursor() as cur:
+        cur.execute(index_sql)
+    conn.commit()
+    print("Created HNSW vector index (idx_chunks_embedding_hnsw).")
+
+
+def load_episode_json(
+    conn: psycopg.Connection,
+    json_path: Path,
+    chunker: HybridSemanticChunker,
+    openai_client: OpenAI,
+    overwrite: bool = False,
+) -> int:
+    episode_id = json_path.stem
+    youtube_url = f"https://www.youtube.com/watch?v={episode_id}"
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM chunks WHERE episode_id = %s", (episode_id,))
+        existing_count = cur.fetchone()[0]
+        if existing_count > 0 and not overwrite:
+            print(
+                f"Skipping episode {episode_id}: already has {existing_count} chunks "
+                "(use --overwrite to reload)."
+            )
+            return 0
+
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    segments = [s for s in payload.get("segments", []) if s.get("text", "").strip()]
+    if not segments:
+        print(f"Skipping episode {episode_id}: no non-empty segments found.")
+        return 0
+
+    duration_seconds = float(segments[-1].get("end") or 0.0)
+    print(f"\nProcessing episode {episode_id} ({len(segments)} segments, {duration_seconds:.1f}s)...")
+
+    chunks = chunker.chunk_transcript(
+        sentences=segments,
+        episode_id=episode_id,
+        youtube_base_url=youtube_url,
+    )
+    print(f"  Created {len(chunks)} chunks with locked HybridSemanticChunker defaults.")
+
+    chunk_texts = [c["text_content"] for c in chunks]
+    chunk_embeddings = _embed_texts(openai_client, chunk_texts)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO episodes (episode_id, youtube_url, duration_seconds)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (episode_id) DO UPDATE
+                SET youtube_url = EXCLUDED.youtube_url,
+                    duration_seconds = EXCLUDED.duration_seconds,
+                    ingested_at = NOW()
+            """,
+            (episode_id, youtube_url, duration_seconds),
+        )
+
+        if overwrite:
+            cur.execute("DELETE FROM chunks WHERE episode_id = %s", (episode_id,))
+
+        rows = []
+        for idx, (chunk, embedding) in enumerate(zip(chunks, chunk_embeddings)):
+            meta = chunk["metadata"]
+            text_content = chunk["text_content"]
+            rows.append(
+                (
+                    episode_id,
+                    idx,
+                    text_content,
+                    embedding,
+                    meta.get("speaker_name", "UNKNOWN"),
+                    float(meta["start_time"]),
+                    float(meta["end_time"]),
+                    meta.get("youtube_timestamp_url"),
+                    meta.get("split_reason", "semantic"),
+                    chunker._count_tokens(text_content),
+                )
+            )
+
+        cur.executemany(
+            """
+            INSERT INTO chunks (
+                episode_id,
+                chunk_index,
+                text_content,
+                embedding,
+                speaker_name,
+                start_time,
+                end_time,
+                youtube_timestamp_url,
+                split_reason,
+                token_count
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (episode_id, chunk_index) DO UPDATE
+                SET text_content = EXCLUDED.text_content,
+                    embedding = EXCLUDED.embedding,
+                    speaker_name = EXCLUDED.speaker_name,
+                    start_time = EXCLUDED.start_time,
+                    end_time = EXCLUDED.end_time,
+                    youtube_timestamp_url = EXCLUDED.youtube_timestamp_url,
+                    split_reason = EXCLUDED.split_reason,
+                    token_count = EXCLUDED.token_count
+            """,
+            rows,
+        )
+
+    conn.commit()
+    print(f"  Loaded {len(rows)} chunks for episode {episode_id} into PostgreSQL.")
+    return len(rows)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Chunk, embed, and load WhisperX transcript JSONs into Neon pgvector."
+    )
+    parser.add_argument(
+        "--samples-dir",
+        type=Path,
+        default=DEFAULT_SAMPLES_DIR,
+        help=f"Directory containing raw WhisperX transcript JSONs (default: {DEFAULT_SAMPLES_DIR})",
+    )
+    parser.add_argument(
+        "--database-url",
+        type=str,
+        default=None,
+        help="PostgreSQL connection string (defaults to DATABASE_URL env var)",
+    )
+    parser.add_argument(
+        "--init-schema",
+        action="store_true",
+        help="Run 001_init_pgvector_schema.sql before loading chunks",
+    )
+    parser.add_argument(
+        "--create-hnsw-index",
+        action="store_true",
+        help="Run 002_create_hnsw_index.sql post-load",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing chunks if an episode is already present in DB",
+    )
+    args = parser.parse_args()
+
+    database_url: Optional[str] = args.database_url or os.getenv("DATABASE_URL")
+    if not database_url:
+        raise ValueError(
+            "PostgreSQL connection string is required. Pass --database-url or set DATABASE_URL."
+        )
+
+    samples_dir = args.samples_dir.resolve()
+    json_files = sorted(samples_dir.glob("*.json"))
+    if not json_files:
+        raise FileNotFoundError(f"No transcript JSON files found in {samples_dir}")
+
+    openai_client = OpenAI()
+    chunker = HybridSemanticChunker(openai_client=openai_client)
+
+    with psycopg.connect(database_url) as conn:
+        if args.init_schema:
+            init_schema(conn)
+        register_vector(conn)
+
+        total_loaded = 0
+        for json_path in json_files:
+            total_loaded += load_episode_json(
+                conn=conn,
+                json_path=json_path,
+                chunker=chunker,
+                openai_client=openai_client,
+                overwrite=args.overwrite,
+            )
+
+        if args.create_hnsw_index:
+            create_hnsw_index(conn)
+
+    print(f"\nDone! Total chunks loaded: {total_loaded}")
+
+
+if __name__ == "__main__":
+    main()

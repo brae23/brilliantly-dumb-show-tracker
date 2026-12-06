@@ -25,8 +25,8 @@ import tiktoken
 from ingestion.chunker import HybridSemanticChunker
 
 DEFAULT_SAMPLES_DIR = Path(__file__).resolve().parents[2] / "data" / "samples"
-WINDOW_SIZES = [1, 2]
-BREAKPOINT_PERCENTILES = [75.0, 80.0, 85.0]
+WINDOW_SIZES = [1, 2, 3]
+BREAKPOINT_PERCENTILES = [90.0, 93.0, 95.0, 96.0, 97.0]
 TARGET_RATIO_MIN = 75.0
 TARGET_RATIO_MAX = 80.0
 
@@ -87,7 +87,12 @@ def summarize_chunks(
     }
 
 
-def run_sweep(samples_dir: Path, max_tokens: int = 400) -> List[Dict[str, Any]]:
+def run_sweep(
+    samples_dir: Path,
+    window_sizes: List[int] = WINDOW_SIZES,
+    percentiles: List[float] = BREAKPOINT_PERCENTILES,
+    max_tokens: int = 400,
+) -> List[Dict[str, Any]]:
     transcripts = load_sample_transcripts(samples_dir)
     print(f"Loaded {len(transcripts)} Golden Sample transcript(s) from {samples_dir}:")
     for episode_id, segments in transcripts.items():
@@ -96,11 +101,11 @@ def run_sweep(samples_dir: Path, max_tokens: int = 400) -> List[Dict[str, Any]]:
     tokenizer = tiktoken.get_encoding("cl100k_base")
     results: List[Dict[str, Any]] = []
 
-    for window_size in WINDOW_SIZES:
+    for window_size in window_sizes:
         print(f"\n=== Precomputing embeddings for window_size={window_size} ===")
         embedder = HybridSemanticChunker(
             window_size=window_size,
-            breakpoint_percentile=80.0,
+            breakpoint_percentile=percentiles[0],
             max_tokens=max_tokens,
         )
         embeddings_by_episode: Dict[str, List[List[float]]] = {}
@@ -111,7 +116,7 @@ def run_sweep(samples_dir: Path, max_tokens: int = 400) -> List[Dict[str, Any]]:
             else:
                 embeddings_by_episode[episode_id] = []
 
-        for percentile in BREAKPOINT_PERCENTILES:
+        for percentile in percentiles:
             chunker = HybridSemanticChunker(
                 openai_client=embedder.client,
                 window_size=window_size,
@@ -187,6 +192,20 @@ def main() -> None:
         help=f"Directory containing raw WhisperX sample JSONs (default: {DEFAULT_SAMPLES_DIR})",
     )
     parser.add_argument(
+        "--window-sizes",
+        type=int,
+        nargs="+",
+        default=WINDOW_SIZES,
+        help=f"Sliding window sizes to sweep (default: {WINDOW_SIZES})",
+    )
+    parser.add_argument(
+        "--percentiles",
+        type=float,
+        nargs="+",
+        default=BREAKPOINT_PERCENTILES,
+        help=f"Breakpoint percentiles to sweep (default: {BREAKPOINT_PERCENTILES})",
+    )
+    parser.add_argument(
         "--max-tokens",
         type=int,
         default=400,
@@ -200,7 +219,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    results = run_sweep(args.samples_dir.resolve(), max_tokens=args.max_tokens)
+    results = run_sweep(
+        args.samples_dir.resolve(),
+        window_sizes=args.window_sizes,
+        percentiles=args.percentiles,
+        max_tokens=args.max_tokens,
+    )
     print_summary_table(results)
 
     if args.output_json:
