@@ -11,15 +11,19 @@ requires-python = ">=3.11, <3.13"
 dependencies = [
     "torch==2.5.1+cu121",
     "torchaudio==2.5.1+cu121",
+    "pyannote-audio>=3.1.1,<4.0.0",
     "numpy<2.0.0",
     "yt-dlp",
-    "huggingface_hub",
-    "setuptools",
+    "huggingface_hub<1.0.0",
+    "setuptools<81",
     "whisperx",
+    "openai",
+    "tiktoken",
 ]
 
 [tool.uv]
 index-strategy = "unsafe-first-match"
+override-dependencies = ["ctranslate2>=4.5.0,<5.0.0"]
 
 [[tool.uv.index]]
 name = "pytorch-cuda"

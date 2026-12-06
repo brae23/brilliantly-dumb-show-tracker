@@ -16,6 +16,8 @@ def download_video(url: str, output_dir: Path) -> Path:
     ydl_opts = {
         'format': 'bestaudio/best',
         'outtmpl': str(output_dir / '%(id)s.%(ext)s'),
+        'js_runtimes': {'deno': {}, 'node': {}},
+        'remote_components': ['ejs:github'],
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',

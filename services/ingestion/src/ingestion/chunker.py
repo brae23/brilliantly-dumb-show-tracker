@@ -21,6 +21,7 @@ class HybridSemanticChunker:
         breakpoint_percentile: float = 80.0,
         max_tokens: int = 400,
         tokenizer_name: str = "cl100k_base",
+        embedding_batch_size: int = 500,
     ):
         self.client = openai_client or OpenAI()
         self.embedding_model = embedding_model
@@ -28,6 +29,7 @@ class HybridSemanticChunker:
         self.breakpoint_percentile = breakpoint_percentile
         self.max_tokens = max_tokens
         self.tokenizer = tiktoken.get_encoding(tokenizer_name)
+        self.embedding_batch_size = embedding_batch_size
 
     def _count_tokens(self, text: str) -> int:
         return len(self.tokenizer.encode(text))
@@ -63,13 +65,23 @@ class HybridSemanticChunker:
             window_texts.append(window_str)
 
         print(f"Created {len(window_texts)} window texts for embedding request")
-        print(f"Requesting embeddings for {len(window_texts)} window texts from OpenAI")
-        response = self.client.embeddings.create(
-            model=self.embedding_model,
-            input=window_texts
-        )
-        print(f"Received embeddings for {len(response.data)} window texts")
-        return [data.embedding for data in response.data]
+        embeddings: List[List[float]] = []
+        total_batches = math.ceil(len(window_texts) / self.embedding_batch_size)
+        for batch_idx in range(total_batches):
+            start = batch_idx * self.embedding_batch_size
+            end = start + self.embedding_batch_size
+            batch = window_texts[start:end]
+            print(
+                f"Requesting embeddings batch {batch_idx + 1}/{total_batches} "
+                f"({len(batch)} texts) from OpenAI"
+            )
+            response = self.client.embeddings.create(
+                model=self.embedding_model,
+                input=batch,
+            )
+            embeddings.extend(data.embedding for data in response.data)
+        print(f"Received embeddings for {len(embeddings)} window texts")
+        return embeddings
 
     def _build_chunk_payload(
         self,
@@ -85,9 +97,11 @@ class HybridSemanticChunker:
         speaker_name = sentences[0].get("speaker", "UNKNOWN")
 
         start_seconds = math.floor(start_time)
-        youtube_timestamp_url = (
-            f"{youtube_base_url}&t={start_seconds}s" if youtube_base_url else None
-        )
+        if youtube_base_url:
+            sep = "&" if "?" in youtube_base_url else "?"
+            youtube_timestamp_url = f"{youtube_base_url}{sep}t={start_seconds}s"
+        else:
+            youtube_timestamp_url = None
 
         return {
             "episode_id": episode_id,
@@ -105,7 +119,8 @@ class HybridSemanticChunker:
         self,
         sentences: List[Dict[str, Any]],
         episode_id: str,
-        youtube_base_url: Optional[str] = None
+        youtube_base_url: Optional[str] = None,
+        precomputed_embeddings: Optional[List[List[float]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Main execution pipeline for hybrid semantic chunking (semantic first with hard token cap guardrail).
@@ -115,6 +130,8 @@ class HybridSemanticChunker:
                        'text', 'start', 'end', and optional 'speaker'.
             episode_id: ID of the episode being ingested.
             youtube_base_url: Base YouTube URL for timestamp generation.
+            precomputed_embeddings: Optional precomputed sliding-window embeddings matching `sentences`
+                                    (useful for parameter sweeps across breakpoint percentiles).
         """
         if not sentences:
             return []
@@ -123,7 +140,11 @@ class HybridSemanticChunker:
             return [self._build_chunk_payload(sentences, episode_id, "semantic", youtube_base_url)]
 
         # 1. Generate sliding window embeddings - we need these to compute semantic distances between adjacent segments
-        embeddings = self._get_window_embeddings(sentences)
+        embeddings = (
+            precomputed_embeddings
+            if precomputed_embeddings is not None
+            else self._get_window_embeddings(sentences)
+        )
 
         # 2. Compute adjacent cosine distances - this helps us identify where semantic shifts occur between consecutive segments
         distances = []

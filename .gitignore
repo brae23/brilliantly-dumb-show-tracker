@@ -1,1 +1,7 @@
 .vscode
+*.mp3
+*.webm
+*.wav
+*.m4a
+.venv/
+__pycache__/
