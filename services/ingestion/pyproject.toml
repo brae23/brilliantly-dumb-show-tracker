@@ -39,6 +39,7 @@ torchaudio = [{ index = "pytorch-cuda" }]
 [project.scripts]
 ingestion = "ingestion.pipeline:run_pipeline"
 load-db = "ingestion.db_loader:main"
+resolve-speakers = "ingestion.speaker_resolver:main"
 
 [build-system]
 requires = ["uv_build>=0.12.0,<0.13.0"]

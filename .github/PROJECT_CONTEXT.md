@@ -37,5 +37,6 @@
   * Local RTX 4060 GPU WhisperX + Pyannote transcription/alignment/diarization pipeline (`uv run ingestion`).
   * Generated 3 Golden Sample JSONs in `data/samples/` (`9J3Ro9_JmWc`, `JOGp33CG9Sc`, `_1w58cGEWXE`).
   * Completed `HybridSemanticChunker` parameter sweeps (`data/sweep_results.json`, `data/sweep_results_v2.json`) and locked `window_size=2`, `breakpoint_percentile=95.0`, `max_tokens=400` (79.0% Semantic Split Ratio, 192.2 avg tokens).
-  * Created Neon `pgvector` SQL schema (`services/ingestion/sql/`) and embed-and-load CLI (`uv run load-db`).
-* **Active Focus:** Provisioning Neon PostgreSQL `pgvector` database, loading the 3 Golden Samples into Neon, verifying vector search + async speaker resolution, and preparing Stage 2 archive backfill.
+  * Created Neon `pgvector` SQL schema (`services/ingestion/sql/`), embed-and-load CLI (`uv run load-db`), and async speaker identity resolver (`uv run resolve-speakers`).
+  * Provisioned Neon PostgreSQL (`steep-mode-82578685`), loaded all 3 Golden Samples (314 chunks, HNSW index active), and resolved 97.1% of speaker labels via SQL `UPDATE` without re-embedding.
+* **Active Focus:** Building `services/query_api/` (FastAPI vector similarity search + `gpt-4o-mini` RAG endpoint with YouTube timestamp citations), followed by Stage 2 archive backfill and `apps/web/` Astro frontend.

@@ -6,3 +6,6 @@
 .venv/
 .env/
 __pycache__/
+.neon
+node_modules/
+.env.local

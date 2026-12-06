@@ -27,6 +27,21 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_BATCH_SIZE = 500
 
 
+def _load_env_file(env_path: Path) -> None:
+    """Load key=value pairs from a local env file without overriding existing env vars."""
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 def _embed_texts(
     client: OpenAI,
     texts: List[str],
@@ -203,6 +218,8 @@ def main() -> None:
         help="Overwrite existing chunks if an episode is already present in DB",
     )
     args = parser.parse_args()
+
+    _load_env_file(REPO_ROOT / ".env.local")
 
     database_url: Optional[str] = args.database_url or os.getenv("DATABASE_URL")
     if not database_url:
