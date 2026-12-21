@@ -466,76 +466,78 @@ def main() -> None:
     min_rank = CONFIDENCE_RANK[args.min_confidence]
     processed_this_session = 0
 
-    with psycopg.connect(database_url) as conn:
-        register_vector(conn)
+    for idx, ep in enumerate(manifest, start=1):
+        if _PAUSE_REQUESTED:
+            break
+        if args.max_episodes is not None and processed_this_session >= args.max_episodes:
+            print(f"\nReached --max-episodes={args.max_episodes} for this session. Pausing cleanly.")
+            break
 
-        for idx, ep in enumerate(manifest, start=1):
-            if _PAUSE_REQUESTED:
-                break
-            if args.max_episodes is not None and processed_this_session >= args.max_episodes:
-                print(f"\nReached --max-episodes={args.max_episodes} for this session. Pausing cleanly.")
-                break
+        ep_id = ep["episode_id"]
+        ep_title = ep.get("title") or ep_id
+        ep_url = ep["url"]
+        st = ep_states.get(ep_id, {})
+        status = st.get("status", "pending")
 
-            ep_id = ep["episode_id"]
-            ep_title = ep.get("title") or ep_id
-            ep_url = ep["url"]
-            st = ep_states.get(ep_id, {})
-            status = st.get("status", "pending")
+        if status == "completed":
+            continue
+        if status == "failed" and not args.retry_failed:
+            continue
 
-            if status == "completed":
-                continue
-            if status == "failed" and not args.retry_failed:
-                continue
+        _wait_for_battery_if_low(args.min_battery, args.resume_battery)
+        if _PAUSE_REQUESTED:
+            break
 
-            _wait_for_battery_if_low(args.min_battery, args.resume_battery)
-            if _PAUSE_REQUESTED:
-                break
+        ep_started = time.perf_counter()
+        bat_pct = _get_battery_percent()
+        bat_label = f" | Battery: {bat_pct}%" if bat_pct is not None else ""
+        print(f"\n[{idx}/{len(manifest)}] Processing: {ep_title} ({ep_id}){bat_label}")
 
-            ep_started = time.perf_counter()
-            bat_pct = _get_battery_percent()
-            bat_label = f" | Battery: {bat_pct}%" if bat_pct is not None else ""
-            print(f"\n[{idx}/{len(manifest)}] Processing: {ep_title} ({ep_id}){bat_label}")
-
-            try:
-                # Stage 1: Download + Transcribe + Diarize (skip if JSON already exists)
-                transcript_path = _find_existing_transcript(ep_id, output_dir)
-                if transcript_path is None:
-                    print("  [1/4] Downloading audio...")
-                    audio_path = download_video(ep_url, output_dir)
-
-                    if _PAUSE_REQUESTED:
-                        print("  [Paused before GPU transcription]")
-                        break
-
-                    print(f"  [2/4] Transcribing, aligning & diarizing on RTX 4060 (batch_size={args.batch_size})...")
-                    transcript_path = transcribe_video(audio_path, batch_size=args.batch_size)
-
-                    # Embed YouTube title in the saved JSON for clean DB upserts
-                    payload = json.loads(transcript_path.read_text(encoding="utf-8"))
-                    if ep_title and not payload.get("title"):
-                        payload["title"] = ep_title
-                        transcript_path.write_text(
-                            json.dumps(payload, ensure_ascii=False, indent=2),
-                            encoding="utf-8",
-                        )
-
-                    if not args.keep_audio and audio_path.is_file():
-                        audio_path.unlink(missing_ok=True)
-                        print(f"  Deleted temporary audio file ({audio_path.name}).")
-
-                    ep_states[ep_id] = {
-                        "status": "transcribed",
-                        "title": ep_title,
-                        "transcript_path": str(transcript_path),
-                        "updated_at": _utc_now(),
-                    }
-                    _save_json_atomic(state_path, state)
-                else:
-                    print(f"  [1-2/4] Reusing existing transcript: {transcript_path.name}")
+        try:
+            # Stage 1: Download + Transcribe + Diarize (skip if JSON already exists)
+            transcript_path = _find_existing_transcript(ep_id, output_dir)
+            if transcript_path is None:
+                print("  [1/4] Downloading audio...")
+                audio_path = download_video(ep_url, output_dir)
 
                 if _PAUSE_REQUESTED:
-                    print("  [Paused after transcription checkpoint]")
+                    print("  [Paused before GPU transcription]")
                     break
+
+                print(f"  [2/4] Transcribing, aligning & diarizing on RTX 4060 (batch_size={args.batch_size})...")
+                transcript_path = transcribe_video(audio_path, batch_size=args.batch_size)
+
+                # Embed YouTube title in the saved JSON for clean DB upserts
+                payload = json.loads(transcript_path.read_text(encoding="utf-8"))
+                if ep_title and not payload.get("title"):
+                    payload["title"] = ep_title
+                    transcript_path.write_text(
+                        json.dumps(payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+
+                if not args.keep_audio and audio_path.is_file():
+                    audio_path.unlink(missing_ok=True)
+                    print(f"  Deleted temporary audio file ({audio_path.name}).")
+
+                ep_states[ep_id] = {
+                    "status": "transcribed",
+                    "title": ep_title,
+                    "transcript_path": str(transcript_path),
+                    "updated_at": _utc_now(),
+                }
+                _save_json_atomic(state_path, state)
+            else:
+                print(f"  [1-2/4] Reusing existing transcript: {transcript_path.name}")
+
+            if _PAUSE_REQUESTED:
+                print("  [Paused after transcription checkpoint]")
+                break
+
+            # Open a fresh Neon connection per episode so Neon scale-to-zero never drops
+            # an idle connection while WhisperX is running on the GPU.
+            with psycopg.connect(database_url) as conn:
+                register_vector(conn)
 
                 # Stage 2: Chunk, embed & load into Neon
                 if ep_states.get(ep_id, {}).get("status") != "loaded":
@@ -592,39 +594,39 @@ def main() -> None:
                     else:
                         print("  [4/4] Speakers already resolved.")
 
-                elapsed = round(time.perf_counter() - ep_started, 1)
-                ep_states[ep_id] = {
-                    **ep_states.get(ep_id, {}),
-                    "status": "completed",
-                    "title": ep_title,
-                    "elapsed_seconds": elapsed,
-                    "updated_at": _utc_now(),
-                }
-                _save_json_atomic(state_path, state)
-                processed_this_session += 1
-                print(f"  Completed {ep_id} in {elapsed / 60.0:.1f} min.")
-                print_progress_report(manifest, state)
+            elapsed = round(time.perf_counter() - ep_started, 1)
+            ep_states[ep_id] = {
+                **ep_states.get(ep_id, {}),
+                "status": "completed",
+                "title": ep_title,
+                "elapsed_seconds": elapsed,
+                "updated_at": _utc_now(),
+            }
+            _save_json_atomic(state_path, state)
+            processed_this_session += 1
+            print(f"  Completed {ep_id} in {elapsed / 60.0:.1f} min.")
+            print_progress_report(manifest, state)
 
-                if (
-                    not _PAUSE_REQUESTED
-                    and (args.max_episodes is None or processed_this_session < args.max_episodes)
-                ):
-                    _interruptible_cooldown(args.cooldown_seconds)
+            if (
+                not _PAUSE_REQUESTED
+                and (args.max_episodes is None or processed_this_session < args.max_episodes)
+            ):
+                _interruptible_cooldown(args.cooldown_seconds)
 
-            except KeyboardInterrupt:
-                print("\nInterrupted! Saving state...")
-                _save_json_atomic(state_path, state)
-                break
-            except Exception as exc:
-                ep_states[ep_id] = {
-                    **ep_states.get(ep_id, {}),
-                    "status": "failed",
-                    "title": ep_title,
-                    "error": str(exc),
-                    "updated_at": _utc_now(),
-                }
-                _save_json_atomic(state_path, state)
-                print(f"  [ERROR] Episode {ep_id} failed: {exc} (saved to state; continuing)")
+        except KeyboardInterrupt:
+            print("\nInterrupted! Saving state...")
+            _save_json_atomic(state_path, state)
+            break
+        except Exception as exc:
+            ep_states[ep_id] = {
+                **ep_states.get(ep_id, {}),
+                "status": "failed",
+                "title": ep_title,
+                "error": str(exc),
+                "updated_at": _utc_now(),
+            }
+            _save_json_atomic(state_path, state)
+            print(f"  [ERROR] Episode {ep_id} failed: {exc} (saved to state; continuing)")
 
     print("\nSession ended cleanly. Final progress:")
     print_progress_report(manifest, state)
