@@ -42,4 +42,5 @@
   * Built and verified `services/query_api/` (FastAPI + `psycopg_pool` + `pgvector` + `gpt-4o-mini` RAG with `/health`, `/episodes`, `/speakers`, `/search`, `/query`, and SSE `/query/stream`).
   * Built `apps/web/` (Astro SSG Minimalist Studio frontend with Light/Dark mode, SSE streaming answers, clickable citations, filtered resolved speakers, and YouTube episode titles).
   * Backfilled YouTube episode titles into Neon via oEmbed (`load-db --backfill-titles`).
-* **Active Focus:** Improving chunk speaker attribution (dominant speaker), adding Option 2A community speaker correction queue (`speaker_corrections` + admin review), Stage 2 archive backfill, and Docker/Terraform IaC.
+  * Updated `HybridSemanticChunker` to assign `speaker_name` by dominant speaker (most spoken words), and added Option 2A community speaker corrections (`speaker_corrections` table, `POST /chunks/{id}/suggest-speaker`, admin-gated `/admin/corrections` review endpoints, inline `"Wrong speaker?"` popover, and `/admin` review queue page).
+* **Active Focus:** Stage 2 production archive backfill across the full YouTube podcast catalog, followed by Docker containerization and `infrastructure/` Terraform IaC (AWS S3 + CloudFront for Astro SSG, Fargate/API deployment).

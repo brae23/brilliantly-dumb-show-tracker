@@ -110,8 +110,11 @@ const exampleQueries = [
     </section>
 
     <section id="answer-section" class="answer-section hidden">
-      <div class="section-header">
-        <span class="section-label">Answer</span>
+      <div class="answer-header">
+        <div class="answer-title">
+          <span class="answer-icon" aria-hidden="true">✦</span>
+          <span class="answer-heading">AI Answer</span>
+        </div>
         <span id="answer-model" class="model-tag mono"></span>
       </div>
       <div id="answer-body" class="answer-body"></div>
@@ -203,6 +206,8 @@ const exampleQueries = [
     search: "Search for a topic, quote, or moment (e.g., Sugar Sean, Masters pick)...",
   };
 
+  const CANONICAL_SPEAKERS = ['Bob', 'Mikey V', 'Joey Coldcuts', 'Jet', 'Ticket'];
+  let knownSpeakers: string[] = [...CANONICAL_SPEAKERS];
   let currentMode: 'query' | 'search' = 'query';
   let activeController: AbortController | null = null;
 
@@ -309,8 +314,13 @@ const exampleQueries = [
           ? `<a class="yt-link" href="${escapeHtml(chunk.youtube_timestamp_url)}" target="_blank" rel="noopener noreferrer">Watch on YouTube (${startLabel}) ↗</a>`
           : '';
 
+        const speakerOptions = knownSpeakers
+          .filter((s) => s.toLowerCase() !== chunk.speaker_name.toLowerCase())
+          .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
+          .join('');
+
         return `
-          <article id="clip-${num}" class="clip-card">
+          <article id="clip-${num}" class="clip-card" data-chunk-id="${chunk.id}">
             <div class="clip-top">
               <div class="clip-badges">
                 <span class="clip-num mono">${num}</span>
@@ -321,9 +331,23 @@ const exampleQueries = [
             </div>
             <p class="clip-text">${escapeHtml(chunk.text_content)}</p>
             <div class="clip-footer">
-              ${ytBtn}
+              <div class="clip-actions">
+                ${ytBtn}
+                <button type="button" class="suggest-toggle" data-chunk-id="${chunk.id}">Wrong speaker?</button>
+              </div>
               <span class="token-meta mono">${chunk.token_count} tok</span>
             </div>
+            <form class="suggest-form hidden" data-chunk-id="${chunk.id}">
+              <select name="speaker" class="suggest-select" required>
+                <option value="">Select speaker...</option>
+                ${speakerOptions}
+                <option value="__other__">Other / Guest...</option>
+              </select>
+              <input type="text" name="custom_speaker" class="suggest-custom hidden" placeholder="Guest name..." maxlength="128" />
+              <button type="submit" class="suggest-submit">Submit</button>
+              <button type="button" class="suggest-cancel">Cancel</button>
+              <span class="suggest-status"></span>
+            </form>
           </article>
         `;
       })
@@ -348,18 +372,19 @@ const exampleQueries = [
 
       if (speakersRes.ok) {
         const speakers: SpeakerSummary[] = await speakersRes.json();
-        speakers
-          .filter(
-            (s) =>
-              !s.speaker_name.startsWith('SPEAKER_') &&
-              s.speaker_name.toUpperCase() !== 'UNKNOWN'
-          )
-          .forEach((s) => {
-            const opt = document.createElement('option');
-            opt.value = s.speaker_name;
-            opt.textContent = `${s.speaker_name} (${s.chunk_count})`;
-            speakerSelect.appendChild(opt);
-          });
+        const filtered = speakers.filter(
+          (s) =>
+            !s.speaker_name.startsWith('SPEAKER_') &&
+            s.speaker_name.toUpperCase() !== 'UNKNOWN'
+        );
+        const merged = new Set([...CANONICAL_SPEAKERS, ...filtered.map((s) => s.speaker_name)]);
+        knownSpeakers = Array.from(merged);
+        filtered.forEach((s) => {
+          const opt = document.createElement('option');
+          opt.value = s.speaker_name;
+          opt.textContent = `${s.speaker_name} (${s.chunk_count})`;
+          speakerSelect.appendChild(opt);
+        });
       }
 
       if (episodesRes.ok) {
@@ -555,6 +580,75 @@ const exampleQueries = [
   searchForm.addEventListener('submit', (e) => {
     e.preventDefault();
     runSearch(queryInput.value);
+  });
+
+  clipsList.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const toggleBtn = target.closest<HTMLButtonElement>('.suggest-toggle');
+    if (toggleBtn) {
+      const card = toggleBtn.closest('.clip-card');
+      const form = card?.querySelector<HTMLFormElement>('.suggest-form');
+      form?.classList.toggle('hidden');
+      return;
+    }
+    const cancelBtn = target.closest<HTMLButtonElement>('.suggest-cancel');
+    if (cancelBtn) {
+      cancelBtn.closest('.suggest-form')?.classList.add('hidden');
+    }
+  });
+
+  clipsList.addEventListener('change', (e) => {
+    const target = e.target as HTMLElement;
+    if (!target.matches('.suggest-select')) return;
+    const select = target as HTMLSelectElement;
+    const form = select.closest('.suggest-form');
+    const customInput = form?.querySelector<HTMLInputElement>('.suggest-custom');
+    if (!customInput) return;
+    const isOther = select.value === '__other__';
+    customInput.classList.toggle('hidden', !isOther);
+    customInput.required = isOther;
+    if (isOther) customInput.focus();
+  });
+
+  clipsList.addEventListener('submit', async (e) => {
+    const target = e.target as HTMLElement;
+    if (!target.matches('.suggest-form')) return;
+    e.preventDefault();
+
+    const form = target as HTMLFormElement;
+    const chunkId = form.dataset.chunkId;
+    const select = form.querySelector<HTMLSelectElement>('.suggest-select')!;
+    const customInput = form.querySelector<HTMLInputElement>('.suggest-custom')!;
+    const submit = form.querySelector<HTMLButtonElement>('.suggest-submit')!;
+    const statusEl = form.querySelector<HTMLElement>('.suggest-status')!;
+
+    const suggested =
+      select.value === '__other__' ? customInput.value.trim() : select.value.trim();
+    if (!chunkId || !suggested) return;
+
+    submit.disabled = true;
+    statusEl.textContent = 'Sending...';
+    statusEl.className = 'suggest-status';
+
+    try {
+      const res = await fetch(`${API_URL}/chunks/${chunkId}/suggest-speaker`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ suggested_speaker: suggested }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+      statusEl.textContent = 'Sent for review ✓';
+      statusEl.classList.add('ok');
+      setTimeout(() => form.classList.add('hidden'), 1400);
+    } catch (err) {
+      statusEl.textContent = err instanceof Error ? err.message : 'Failed to submit';
+      statusEl.classList.add('err');
+    } finally {
+      submit.disabled = false;
+    }
   });
 
   loadCatalog();
@@ -836,7 +930,8 @@ const exampleQueries = [
     }
   }
 
-  .hidden {
+  .hidden,
+  .clips-list :global(.hidden) {
     display: none !important;
   }
 
@@ -896,16 +991,85 @@ const exampleQueries = [
     color: var(--text-muted);
   }
 
-  /* Clean Perplexity-style editorial answer (no heavy outer box) */
+  /* Focal-point AI Answer card */
   .answer-section {
-    padding-bottom: 1.75rem;
-    margin-bottom: 1.75rem;
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--accent-blue-border);
+    border-radius: var(--radius);
+    padding: 1.45rem 1.65rem 1.55rem;
+    margin-bottom: 2rem;
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+    animation: answerReveal 0.25s ease;
+  }
+
+  .answer-section::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, var(--accent-blue), var(--accent-green));
+  }
+
+  @keyframes answerReveal {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .answer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+    padding-bottom: 0.7rem;
     border-bottom: 1px solid var(--border);
   }
 
+  .answer-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .answer-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
+  }
+
+  .answer-heading {
+    font-size: 0.88rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+
+  .answer-section .model-tag {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 0.16rem 0.5rem;
+    border-radius: 6px;
+  }
+
   .answer-body :global(p) {
-    margin-bottom: 0.85rem;
-    font-size: 0.98rem;
+    margin-bottom: 0.95rem;
+    font-size: 1.08rem;
     line-height: 1.75;
     color: var(--text);
   }
@@ -1064,6 +1228,13 @@ const exampleQueries = [
     border-top: 1px solid var(--border);
   }
 
+  .clips-list :global(.clip-actions) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.9rem;
+  }
+
   .clips-list :global(.yt-link) {
     font-size: 0.82rem;
     font-weight: 600;
@@ -1072,6 +1243,80 @@ const exampleQueries = [
 
   .clips-list :global(.yt-link:hover) {
     text-decoration: underline;
+  }
+
+  .clips-list :global(.suggest-toggle) {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: 0.78rem;
+    font-family: inherit;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 0.15s ease;
+  }
+
+  .clips-list :global(.suggest-toggle:hover) {
+    color: var(--text);
+    text-decoration: underline;
+  }
+
+  .clips-list :global(.suggest-form) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--border);
+  }
+
+  .clips-list :global(.suggest-select),
+  .clips-list :global(.suggest-custom) {
+    background: var(--surface-hover);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 0.32rem 0.55rem;
+    font-size: 0.8rem;
+    font-family: inherit;
+  }
+
+  .clips-list :global(.suggest-submit) {
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    border: none;
+    border-radius: 7px;
+    padding: 0.34rem 0.75rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .clips-list :global(.suggest-cancel) {
+    background: transparent;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 0.32rem 0.65rem;
+    font-size: 0.78rem;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .clips-list :global(.suggest-status) {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .clips-list :global(.suggest-status.ok) {
+    color: var(--accent-green);
+    font-weight: 600;
+  }
+
+  .clips-list :global(.suggest-status.err) {
+    color: var(--error-text);
   }
 
   .clips-list :global(.token-meta) {

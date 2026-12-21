@@ -27,6 +27,7 @@ def _load_env_file(env_path: Path) -> None:
 class Settings:
     database_url: str
     openai_api_key: str
+    admin_api_key: str
     embedding_model: str
     chat_model: str
     cors_origins: List[str]
@@ -53,10 +54,12 @@ def load_settings() -> Settings:
         )
 
     openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    admin_api_key = os.getenv("ADMIN_API_KEY", "").strip()
 
     return Settings(
         database_url=database_url,
         openai_api_key=openai_api_key,
+        admin_api_key=admin_api_key,
         embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"),
         chat_model=os.getenv("CHAT_MODEL", "gpt-4o-mini"),
         cors_origins=get_cors_origins(),

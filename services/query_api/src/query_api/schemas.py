@@ -71,3 +71,34 @@ class QueryResponse(BaseModel):
     answer: str
     model: str
     sources: List[ChunkResult]
+
+
+class SpeakerSuggestionRequest(BaseModel):
+    suggested_speaker: str = Field(..., min_length=1, max_length=128)
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class SpeakerCorrectionRecord(BaseModel):
+    id: int
+    chunk_id: int
+    episode_id: str
+    episode_title: Optional[str] = None
+    start_time: float
+    youtube_timestamp_url: Optional[str] = None
+    text_content: str
+    current_speaker: str
+    suggested_speaker: str
+    reason: Optional[str] = None
+    status: str
+    created_at: datetime
+    reviewed_at: Optional[datetime] = None
+
+
+class AdminSpeakerUpdateRequest(BaseModel):
+    speaker_name: str = Field(..., min_length=1, max_length=128)
+
+
+class SpeakerUpdateResponse(BaseModel):
+    chunk_id: int
+    speaker_name: str
+    status: str

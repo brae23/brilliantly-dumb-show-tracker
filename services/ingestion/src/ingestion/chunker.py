@@ -83,6 +83,19 @@ class HybridSemanticChunker:
         print(f"Received embeddings for {len(embeddings)} window texts")
         return embeddings
 
+    def _dominant_speaker(self, sentences: List[Dict[str, Any]]) -> str:
+        """Pick the speaker with the most spoken words in the chunk.
+        Prefers identified speakers over 'UNKNOWN' unless all segments are 'UNKNOWN'."""
+        word_counts: Dict[str, int] = {}
+        for s in sentences:
+            spk = str(s.get("speaker") or "UNKNOWN").strip() or "UNKNOWN"
+            words = len(self._strip_sentence_text(s).split())
+            word_counts[spk] = word_counts.get(spk, 0) + max(words, 1)
+
+        identified = {k: v for k, v in word_counts.items() if k.upper() != "UNKNOWN"}
+        pool = identified or word_counts
+        return max(pool.items(), key=lambda item: item[1])[0]
+
     def _build_chunk_payload(
         self,
         sentences: List[Dict[str, Any]],
@@ -94,7 +107,7 @@ class HybridSemanticChunker:
         
         start_time = sentences[0]["start"]
         end_time = sentences[-1]["end"]
-        speaker_name = sentences[0].get("speaker", "UNKNOWN")
+        speaker_name = self._dominant_speaker(sentences)
 
         start_seconds = math.floor(start_time)
         if youtube_base_url:

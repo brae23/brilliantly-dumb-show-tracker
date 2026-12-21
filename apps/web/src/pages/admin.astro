@@ -1,0 +1,446 @@
+---
+import Layout from '../layouts/Layout.astro';
+
+const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
+---
+
+<Layout title="Admin Review Queue — The Brilliantly Dumb Show">
+  <main class="container" data-api-url={apiBaseUrl}>
+    <nav class="topbar">
+      <a href="/" class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>← Back to Archive Search</span>
+      </a>
+      <button id="theme-toggle" type="button" class="theme-btn">
+        <span id="theme-icon" aria-hidden="true">☾</span>
+        <span id="theme-label">Dark</span>
+      </button>
+    </nav>
+
+    <header class="header">
+      <h1>Speaker Correction Queue</h1>
+      <p class="subtitle">
+        Review community speaker suggestions and approve or reject them with one click.
+      </p>
+    </header>
+
+    <section class="auth-card">
+      <form id="auth-form" class="auth-form">
+        <input
+          id="admin-key-input"
+          type="password"
+          placeholder="Enter ADMIN_API_KEY..."
+          autocomplete="off"
+          required
+        />
+        <select id="status-filter" aria-label="Filter status">
+          <option value="pending" selected>Pending</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="all">All</option>
+        </select>
+        <button type="submit" class="btn-primary">Load Queue</button>
+      </form>
+      <p id="admin-status" class="admin-status"></p>
+    </section>
+
+    <section id="queue-list" class="queue-list"></section>
+  </main>
+</Layout>
+
+<script>
+  interface CorrectionRecord {
+    id: number;
+    chunk_id: number;
+    episode_id: string;
+    episode_title: string | null;
+    start_time: number;
+    youtube_timestamp_url: string | null;
+    text_content: string;
+    current_speaker: string;
+    suggested_speaker: string;
+    reason: string | null;
+    status: string;
+    created_at: string;
+  }
+
+  const mainEl = document.querySelector<HTMLElement>('main.container');
+  const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
+
+  const themeToggle = document.getElementById('theme-toggle') as HTMLButtonElement;
+  const themeIcon = document.getElementById('theme-icon')!;
+  const themeLabel = document.getElementById('theme-label')!;
+  const authForm = document.getElementById('auth-form') as HTMLFormElement;
+  const adminKeyInput = document.getElementById('admin-key-input') as HTMLInputElement;
+  const statusFilter = document.getElementById('status-filter') as HTMLSelectElement;
+  const adminStatus = document.getElementById('admin-status')!;
+  const queueList = document.getElementById('queue-list')!;
+
+  function syncThemeButton() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    themeIcon.textContent = isDark ? '☀' : '☾';
+    themeLabel.textContent = isDark ? 'Light' : 'Dark';
+  }
+
+  themeToggle.addEventListener('click', () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('bds-theme', next);
+    syncThemeButton();
+  });
+  syncThemeButton();
+
+  function escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function formatTs(seconds: number): string {
+    const total = Math.max(0, Math.floor(seconds));
+    const m = Math.floor(total / 60);
+    const s = String(total % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  const savedKey = sessionStorage.getItem('bds-admin-key');
+  if (savedKey) adminKeyInput.value = savedKey;
+
+  async function loadQueue() {
+    const key = adminKeyInput.value.trim();
+    if (!key) return;
+    sessionStorage.setItem('bds-admin-key', key);
+
+    adminStatus.textContent = 'Loading corrections...';
+    adminStatus.className = 'admin-status';
+
+    try {
+      const res = await fetch(
+        `${API_URL}/admin/corrections?status=${encodeURIComponent(statusFilter.value)}`,
+        { headers: { 'X-Admin-Key': key } }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+
+      const items: CorrectionRecord[] = await res.json();
+      adminStatus.textContent = `Showing ${items.length} ${statusFilter.value} correction(s).`;
+
+      if (!items.length) {
+        queueList.innerHTML = '<div class="empty-card">Queue is clear!</div>';
+        return;
+      }
+
+      queueList.innerHTML = items
+        .map((item) => {
+          const epLabel = item.episode_title || item.episode_id;
+          const ytLink = item.youtube_timestamp_url
+            ? `<a class="yt-link" href="${escapeHtml(item.youtube_timestamp_url)}" target="_blank" rel="noopener noreferrer">Verify on YouTube (${formatTs(item.start_time)}) ↗</a>`
+            : '';
+          const actions =
+            item.status === 'pending'
+              ? `<div class="review-actions">
+                   <button type="button" class="btn-approve" data-id="${item.id}">Approve &amp; Update DB</button>
+                   <button type="button" class="btn-reject" data-id="${item.id}">Reject</button>
+                 </div>`
+              : `<span class="status-pill-tag mono">${escapeHtml(item.status)}</span>`;
+
+          return `
+            <article class="correction-card" data-id="${item.id}">
+              <div class="card-top">
+                <div class="speaker-change">
+                  <span class="old-spk">${escapeHtml(item.current_speaker)}</span>
+                  <span class="arrow">→</span>
+                  <span class="new-spk">${escapeHtml(item.suggested_speaker)}</span>
+                </div>
+                <span class="meta mono">chunk #${item.chunk_id} · ${escapeHtml(epLabel)}</span>
+              </div>
+              <p class="clip-text">${escapeHtml(item.text_content)}</p>
+              <div class="card-footer">
+                ${ytLink}
+                ${actions}
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      adminStatus.textContent = err instanceof Error ? err.message : 'Failed to load queue.';
+      adminStatus.classList.add('err');
+      queueList.innerHTML = '';
+    }
+  }
+
+  authForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadQueue();
+  });
+
+  statusFilter.addEventListener('change', () => {
+    if (adminKeyInput.value.trim()) loadQueue();
+  });
+
+  queueList.addEventListener('click', async (e) => {
+    const target = e.target as HTMLElement;
+    const approveBtn = target.closest<HTMLButtonElement>('.btn-approve');
+    const rejectBtn = target.closest<HTMLButtonElement>('.btn-reject');
+    const btn = approveBtn || rejectBtn;
+    if (!btn) return;
+
+    const id = btn.dataset.id;
+    const action = approveBtn ? 'approve' : 'reject';
+    const key = adminKeyInput.value.trim();
+    if (!id || !key) return;
+
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${API_URL}/admin/corrections/${id}/${action}`, {
+        method: 'POST',
+        headers: { 'X-Admin-Key': key },
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+      await loadQueue();
+    } catch (err) {
+      adminStatus.textContent = err instanceof Error ? err.message : 'Action failed.';
+      adminStatus.classList.add('err');
+      btn.disabled = false;
+    }
+  });
+
+  if (savedKey) loadQueue();
+</script>
+
+<style>
+  .container {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 5rem;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 1.2rem;
+    margin-bottom: 2rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.88rem;
+    font-weight: 600;
+  }
+
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent-blue), var(--accent-green));
+  }
+
+  .theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.25rem 0.7rem;
+    font-size: 0.78rem;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .header {
+    margin-bottom: 1.5rem;
+  }
+
+  h1 {
+    font-size: 1.65rem;
+    letter-spacing: -0.02em;
+    margin-bottom: 0.35rem;
+  }
+
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 0.92rem;
+  }
+
+  .auth-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 1rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .auth-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+  }
+
+  .auth-form input,
+  .auth-form select {
+    background: var(--surface-hover);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.86rem;
+    font-family: inherit;
+  }
+
+  .auth-form input {
+    flex: 1;
+    min-width: 200px;
+  }
+
+  .btn-primary {
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    border: none;
+    border-radius: 8px;
+    padding: 0.5rem 1rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .admin-status {
+    margin-top: 0.6rem;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .admin-status.err {
+    color: var(--error-text);
+  }
+
+  .queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+
+  .queue-list :global(.correction-card) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 1rem 1.15rem;
+  }
+
+  .queue-list :global(.card-top) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .queue-list :global(.speaker-change) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.84rem;
+    font-weight: 600;
+  }
+
+  .queue-list :global(.old-spk) {
+    color: var(--text-muted);
+    text-decoration: line-through;
+  }
+
+  .queue-list :global(.new-spk) {
+    background: var(--accent-green-soft);
+    color: var(--accent-green);
+    border: 1px solid var(--accent-green-border);
+    padding: 0.12rem 0.55rem;
+    border-radius: 999px;
+  }
+
+  .queue-list :global(.meta) {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .queue-list :global(.clip-text) {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    line-height: 1.6;
+    margin-bottom: 0.8rem;
+  }
+
+  .queue-list :global(.card-footer) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .queue-list :global(.yt-link) {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--accent-blue);
+  }
+
+  .queue-list :global(.review-actions) {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .queue-list :global(.btn-approve) {
+    background: var(--accent-green);
+    color: #ffffff;
+    border: none;
+    border-radius: 7px;
+    padding: 0.38rem 0.8rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .queue-list :global(.btn-reject) {
+    background: transparent;
+    color: var(--error-text);
+    border: 1px solid var(--error-border);
+    border-radius: 7px;
+    padding: 0.36rem 0.75rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .queue-list :global(.status-pill-tag) {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .queue-list :global(.empty-card) {
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: 13px;
+    padding: 2rem;
+    text-align: center;
+    color: var(--text-muted);
+  }
+</style>

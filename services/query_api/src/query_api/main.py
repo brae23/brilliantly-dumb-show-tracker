@@ -1,11 +1,13 @@
 """FastAPI application and core RAG endpoints for The Brilliantly Dumb Show."""
 
 from contextlib import asynccontextmanager
+import hashlib
+import hmac
 import json
-from typing import Iterator, List
+from typing import Iterator, List, Literal, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from openai import OpenAI
@@ -13,20 +15,28 @@ from openai import OpenAI
 from query_api.config import Settings, get_cors_origins, load_settings
 from query_api.db import (
     create_pool,
+    create_speaker_correction,
     get_health_counts,
     list_episodes,
+    list_speaker_corrections,
     list_speakers,
+    review_speaker_correction,
     search_similar_chunks,
+    update_chunk_speaker,
 )
 from query_api.rag import embed_query, generate_rag_answer, stream_rag_answer
 from query_api.schemas import (
+    AdminSpeakerUpdateRequest,
     EpisodeSummary,
     HealthResponse,
     QueryRequest,
     QueryResponse,
     SearchRequest,
     SearchResponse,
+    SpeakerCorrectionRecord,
+    SpeakerSuggestionRequest,
     SpeakerSummary,
+    SpeakerUpdateResponse,
 )
 
 
@@ -70,6 +80,21 @@ def create_app() -> FastAPI:
                 detail="OPENAI_API_KEY is not configured on the server.",
             )
         return client
+
+    def _require_admin(request: Request, x_admin_key: Optional[str]) -> None:
+        configured = request.app.state.settings.admin_api_key
+        if not configured:
+            raise HTTPException(
+                status_code=503,
+                detail="ADMIN_API_KEY is not configured on the server.",
+            )
+        if not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), configured):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key.")
+
+    def _reporter_hash(request: Request) -> str:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_ip = forwarded or (request.client.host if request.client else "unknown")
+        return hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:32]
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health(request: Request) -> HealthResponse:
@@ -183,6 +208,118 @@ def create_app() -> FastAPI:
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @app.post(
+        "/chunks/{chunk_id}/suggest-speaker",
+        response_model=SpeakerCorrectionRecord,
+        status_code=201,
+        tags=["corrections"],
+    )
+    def suggest_speaker(
+        chunk_id: int,
+        payload: SpeakerSuggestionRequest,
+        request: Request,
+    ) -> SpeakerCorrectionRecord:
+        try:
+            record = create_speaker_correction(
+                pool=request.app.state.pool,
+                chunk_id=chunk_id,
+                suggested_speaker=payload.suggested_speaker,
+                reason=payload.reason,
+                reporter_hash=_reporter_hash(request),
+            )
+            assert record is not None
+            return record
+        except PermissionError as exc:
+            raise HTTPException(status_code=429, detail=str(exc))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.patch(
+        "/chunks/{chunk_id}/speaker",
+        response_model=SpeakerUpdateResponse,
+        tags=["admin"],
+    )
+    def admin_update_speaker(
+        chunk_id: int,
+        payload: AdminSpeakerUpdateRequest,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> SpeakerUpdateResponse:
+        _require_admin(request, x_admin_key)
+        try:
+            update_chunk_speaker(
+                pool=request.app.state.pool,
+                chunk_id=chunk_id,
+                speaker_name=payload.speaker_name,
+            )
+            return SpeakerUpdateResponse(
+                chunk_id=chunk_id,
+                speaker_name=payload.speaker_name.strip(),
+                status="updated",
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.get(
+        "/admin/corrections",
+        response_model=List[SpeakerCorrectionRecord],
+        tags=["admin"],
+    )
+    def admin_list_corrections(
+        request: Request,
+        status: Literal["pending", "approved", "rejected", "all"] = "pending",
+        limit: int = 100,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> List[SpeakerCorrectionRecord]:
+        _require_admin(request, x_admin_key)
+        return list_speaker_corrections(
+            pool=request.app.state.pool,
+            status=status,
+            limit=max(1, min(limit, 200)),
+        )
+
+    @app.post(
+        "/admin/corrections/{correction_id}/approve",
+        response_model=SpeakerCorrectionRecord,
+        tags=["admin"],
+    )
+    def admin_approve_correction(
+        correction_id: int,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> SpeakerCorrectionRecord:
+        _require_admin(request, x_admin_key)
+        try:
+            return review_speaker_correction(
+                pool=request.app.state.pool,
+                correction_id=correction_id,
+                approve=True,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post(
+        "/admin/corrections/{correction_id}/reject",
+        response_model=SpeakerCorrectionRecord,
+        tags=["admin"],
+    )
+    def admin_reject_correction(
+        correction_id: int,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> SpeakerCorrectionRecord:
+        _require_admin(request, x_admin_key)
+        try:
+            return review_speaker_correction(
+                pool=request.app.state.pool,
+                correction_id=correction_id,
+                approve=False,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     return app
 

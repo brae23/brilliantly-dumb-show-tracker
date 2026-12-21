@@ -68,10 +68,12 @@ def _embed_texts(
 
 def init_schema(conn: psycopg.Connection) -> None:
     schema_sql = (SQL_DIR / "001_init_pgvector_schema.sql").read_text(encoding="utf-8")
+    corrections_sql = (SQL_DIR / "003_speaker_corrections.sql").read_text(encoding="utf-8")
     with conn.cursor() as cur:
         cur.execute(schema_sql)
+        cur.execute(corrections_sql)
     conn.commit()
-    print("Initialized pgvector schema (episodes, chunks, relational indexes).")
+    print("Initialized pgvector schema (episodes, chunks, speaker_corrections, relational indexes).")
 
 
 def create_hnsw_index(conn: psycopg.Connection) -> None:
