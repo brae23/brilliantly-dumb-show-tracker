@@ -11,6 +11,9 @@ import argparse
 import json
 import math
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -79,6 +82,51 @@ def create_hnsw_index(conn: psycopg.Connection) -> None:
     print("Created HNSW vector index (idx_chunks_embedding_hnsw).")
 
 
+def fetch_youtube_title(episode_id: str, timeout: float = 5.0) -> Optional[str]:
+    """Fetch the YouTube video title via YouTube's public oEmbed endpoint."""
+    watch_url = f"https://www.youtube.com/watch?v={episode_id}"
+    oembed_url = (
+        "https://www.youtube.com/oembed?"
+        + urllib.parse.urlencode({"url": watch_url, "format": "json"})
+    )
+    try:
+        with urllib.request.urlopen(oembed_url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            title = str(data.get("title", "")).strip()
+            return title or None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None
+
+
+def backfill_episode_titles(conn: psycopg.Connection) -> int:
+    """Populate episodes.title via YouTube oEmbed for any rows where title IS NULL."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT episode_id FROM episodes WHERE title IS NULL OR TRIM(title) = '' ORDER BY episode_id"
+        )
+        episode_ids = [row[0] for row in cur.fetchall()]
+
+    if not episode_ids:
+        print("All episodes already have titles.")
+        return 0
+
+    updated = 0
+    with conn.cursor() as cur:
+        for ep_id in episode_ids:
+            title = fetch_youtube_title(ep_id)
+            if title:
+                cur.execute(
+                    "UPDATE episodes SET title = %s WHERE episode_id = %s",
+                    (title, ep_id),
+                )
+                updated += 1
+                print(f"  Updated {ep_id} -> {title}")
+            else:
+                print(f"  Could not fetch title for {ep_id}")
+    conn.commit()
+    return updated
+
+
 def load_episode_json(
     conn: psycopg.Connection,
     json_path: Path,
@@ -106,6 +154,8 @@ def load_episode_json(
         return 0
 
     duration_seconds = float(segments[-1].get("end") or 0.0)
+    title = (payload.get("title") or "").strip() or fetch_youtube_title(episode_id)
+    published_at = payload.get("published_at")
     print(f"\nProcessing episode {episode_id} ({len(segments)} segments, {duration_seconds:.1f}s)...")
 
     chunks = chunker.chunk_transcript(
@@ -121,14 +171,16 @@ def load_episode_json(
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO episodes (episode_id, youtube_url, duration_seconds)
-            VALUES (%s, %s, %s)
+            INSERT INTO episodes (episode_id, title, youtube_url, duration_seconds, published_at)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (episode_id) DO UPDATE
-                SET youtube_url = EXCLUDED.youtube_url,
+                SET title = COALESCE(EXCLUDED.title, episodes.title),
+                    youtube_url = EXCLUDED.youtube_url,
                     duration_seconds = EXCLUDED.duration_seconds,
+                    published_at = COALESCE(EXCLUDED.published_at, episodes.published_at),
                     ingested_at = NOW()
             """,
-            (episode_id, youtube_url, duration_seconds),
+            (episode_id, title, youtube_url, duration_seconds, published_at),
         )
 
         if overwrite:
@@ -217,6 +269,11 @@ def main() -> None:
         action="store_true",
         help="Overwrite existing chunks if an episode is already present in DB",
     )
+    parser.add_argument(
+        "--backfill-titles",
+        action="store_true",
+        help="Backfill missing YouTube titles in episodes table via oEmbed and exit",
+    )
     args = parser.parse_args()
 
     _load_env_file(REPO_ROOT / ".env.local")
@@ -226,6 +283,12 @@ def main() -> None:
         raise ValueError(
             "PostgreSQL connection string is required. Pass --database-url or set DATABASE_URL."
         )
+
+    if args.backfill_titles:
+        with psycopg.connect(database_url) as conn:
+            count = backfill_episode_titles(conn)
+        print(f"\nDone! Backfilled titles for {count} episode(s).")
+        return
 
     samples_dir = args.samples_dir.resolve()
     json_files = sorted(samples_dir.glob("*.json"))

@@ -62,15 +62,24 @@ def list_episodes(pool: ConnectionPool) -> List[EpisodeSummary]:
     ]
 
 
-def list_speakers(pool: ConnectionPool) -> List[SpeakerSummary]:
+def list_speakers(
+    pool: ConnectionPool,
+    include_unresolved: bool = False,
+) -> List[SpeakerSummary]:
+    where_sql = (
+        ""
+        if include_unresolved
+        else "WHERE speaker_name NOT LIKE 'SPEAKER_%' AND UPPER(speaker_name) != 'UNKNOWN'"
+    )
     with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT
                 speaker_name,
                 COUNT(*) AS chunk_count,
                 COUNT(DISTINCT episode_id) AS episode_count
             FROM chunks
+            {where_sql}
             GROUP BY speaker_name
             ORDER BY chunk_count DESC, speaker_name ASC
             """
@@ -99,32 +108,34 @@ def search_similar_chunks(
     filter_params: List[object] = []
 
     if speaker_name:
-        where_clauses.append("LOWER(speaker_name) = LOWER(%s)")
+        where_clauses.append("LOWER(c.speaker_name) = LOWER(%s)")
         filter_params.append(speaker_name.strip())
     if episode_id:
-        where_clauses.append("episode_id = %s")
+        where_clauses.append("c.episode_id = %s")
         filter_params.append(episode_id.strip())
     if min_similarity is not None:
-        where_clauses.append("(1 - (embedding <=> %s::vector)) >= %s")
+        where_clauses.append("(1 - (c.embedding <=> %s::vector)) >= %s")
         filter_params.extend([query_embedding, min_similarity])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
     sql = f"""
         SELECT
-            id,
-            episode_id,
-            chunk_index,
-            speaker_name,
-            text_content,
-            start_time,
-            end_time,
-            youtube_timestamp_url,
-            token_count,
-            1 - (embedding <=> %s::vector) AS similarity
-        FROM chunks
+            c.id,
+            c.episode_id,
+            e.title,
+            c.chunk_index,
+            c.speaker_name,
+            c.text_content,
+            c.start_time,
+            c.end_time,
+            c.youtube_timestamp_url,
+            c.token_count,
+            1 - (c.embedding <=> %s::vector) AS similarity
+        FROM chunks c
+        LEFT JOIN episodes e ON e.episode_id = c.episode_id
         {where_sql}
-        ORDER BY embedding <=> %s::vector ASC
+        ORDER BY c.embedding <=> %s::vector ASC
         LIMIT %s
     """
 
@@ -138,14 +149,15 @@ def search_similar_chunks(
         ChunkResult(
             id=int(row[0]),
             episode_id=row[1],
-            chunk_index=int(row[2]),
-            speaker_name=row[3],
-            text_content=row[4],
-            start_time=float(row[5]),
-            end_time=float(row[6]),
-            youtube_timestamp_url=row[7],
-            token_count=int(row[8]),
-            similarity=round(float(row[9]), 4),
+            episode_title=row[2],
+            chunk_index=int(row[3]),
+            speaker_name=row[4],
+            text_content=row[5],
+            start_time=float(row[6]),
+            end_time=float(row[7]),
+            youtube_timestamp_url=row[8],
+            token_count=int(row[9]),
+            similarity=round(float(row[10]), 4),
         )
         for row in rows
     ]

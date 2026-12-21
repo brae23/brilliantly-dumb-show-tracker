@@ -1,6 +1,6 @@
 """OpenAI embedding and RAG answer generation for podcast transcript search."""
 
-from typing import List
+from typing import Iterator, List
 
 from openai import OpenAI
 
@@ -31,6 +31,24 @@ def embed_query(client: OpenAI, query: str, model: str) -> List[float]:
     return response.data[0].embedding
 
 
+def _build_rag_user_prompt(query: str, sources: List[ChunkResult]) -> str:
+    context_blocks = []
+    for idx, chunk in enumerate(sources, start=1):
+        ts = _format_timestamp(chunk.start_time)
+        url = chunk.youtube_timestamp_url or ""
+        ep_label = chunk.episode_title or chunk.episode_id
+        context_blocks.append(
+            f"[{idx}] Episode: {ep_label} | Speaker: {chunk.speaker_name} | "
+            f"Time: {ts} | Similarity: {chunk.similarity:.2f} | URL: {url}\n"
+            f"{chunk.text_content}"
+        )
+
+    return (
+        f"Question: {query}\n\n"
+        f"Transcript Excerpts:\n\n" + "\n\n---\n\n".join(context_blocks)
+    )
+
+
 def generate_rag_answer(
     client: OpenAI,
     query: str,
@@ -40,20 +58,7 @@ def generate_rag_answer(
     if not sources:
         return "I couldn't find any matching podcast clips in the archive for that query."
 
-    context_blocks = []
-    for idx, chunk in enumerate(sources, start=1):
-        ts = _format_timestamp(chunk.start_time)
-        url = chunk.youtube_timestamp_url or ""
-        context_blocks.append(
-            f"[{idx}] Episode: {chunk.episode_id} | Speaker: {chunk.speaker_name} | "
-            f"Time: {ts} | Similarity: {chunk.similarity:.2f} | URL: {url}\n"
-            f"{chunk.text_content}"
-        )
-
-    user_prompt = (
-        f"Question: {query}\n\n"
-        f"Transcript Excerpts:\n\n" + "\n\n---\n\n".join(context_blocks)
-    )
+    user_prompt = _build_rag_user_prompt(query, sources)
 
     response = client.chat.completions.create(
         model=model,
@@ -64,3 +69,32 @@ def generate_rag_answer(
         ],
     )
     return (response.choices[0].message.content or "").strip()
+
+
+def stream_rag_answer(
+    client: OpenAI,
+    query: str,
+    sources: List[ChunkResult],
+    model: str,
+) -> Iterator[str]:
+    if not sources:
+        yield "I couldn't find any matching podcast clips in the archive for that query."
+        return
+
+    user_prompt = _build_rag_user_prompt(query, sources)
+
+    stream = client.chat.completions.create(
+        model=model,
+        temperature=0.2,
+        stream=True,
+        messages=[
+            {"role": "system", "content": RAG_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta and delta.content:
+            yield delta.content

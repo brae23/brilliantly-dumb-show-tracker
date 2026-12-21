@@ -1,0 +1,1107 @@
+---
+import Layout from '../layouts/Layout.astro';
+
+const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const exampleQueries = [
+  'Who did Mikey V pick to win the Masters?',
+  'What did Bob say about Sugar Sean?',
+  'What did they say about the NFL draft?',
+  'Who went out the night before the show?',
+];
+---
+
+<Layout>
+  <main class="container" data-api-url={apiBaseUrl}>
+    <nav class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Brilliantly Dumb Archive</span>
+      </div>
+
+      <div class="topbar-right">
+        <span id="status-pill" class="status-pill status-loading">
+          <span class="dot"></span>
+          <span id="status-text">Connecting...</span>
+        </span>
+        <button
+          id="theme-toggle"
+          type="button"
+          class="theme-btn"
+          aria-label="Toggle light or dark mode"
+          title="Toggle light / dark mode"
+        >
+          <span id="theme-icon" aria-hidden="true">☾</span>
+          <span id="theme-label">Dark</span>
+        </button>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <h1>Search the podcast archive</h1>
+      <p class="subtitle">
+        Instant AI answers and timestamped YouTube clips from <em>The Brilliantly Dumb Show</em>.
+      </p>
+    </header>
+
+    <section class="search-panel">
+      <form id="search-form" class="search-form">
+        <div class="search-input-wrap">
+          <input
+            id="query-input"
+            type="text"
+            placeholder="Ask a question about the show (e.g., Who did Mikey V pick to win the Masters?)..."
+            autocomplete="off"
+            required
+          />
+          <button id="submit-btn" type="submit">
+            <span class="btn-label">Ask →</span>
+          </button>
+        </div>
+
+        <div class="controls-row">
+          <div class="mode-toggle" role="group" aria-label="Search mode">
+            <button type="button" class="mode-btn active" data-mode="query">
+              Ask AI
+            </button>
+            <button type="button" class="mode-btn" data-mode="search">
+              Raw Clips
+            </button>
+          </div>
+
+          <div class="filters">
+            <label class="filter-field">
+              <select id="speaker-select" aria-label="Filter by speaker">
+                <option value="">All speakers</option>
+              </select>
+            </label>
+
+            <label class="filter-field">
+              <select id="episode-select" aria-label="Filter by episode">
+                <option value="">All episodes</option>
+              </select>
+            </label>
+
+            <label class="filter-field">
+              <select id="topk-select" aria-label="Number of clips">
+                <option value="5" selected>Top 5</option>
+                <option value="8">Top 8</option>
+                <option value="12">Top 12</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </form>
+
+      <div id="examples-bar" class="examples">
+        <span class="examples-label">Try:</span>
+        {exampleQueries.map((q) => (
+          <button type="button" class="example-chip" data-query={q}>
+            {q}
+          </button>
+        ))}
+      </div>
+    </section>
+
+    <section id="error-banner" class="error-banner hidden" role="alert"></section>
+
+    <section id="loading-state" class="loading-state hidden" aria-live="polite">
+      <div class="spinner"></div>
+      <span id="loading-text">Searching transcripts...</span>
+    </section>
+
+    <section id="answer-section" class="answer-section hidden">
+      <div class="section-header">
+        <span class="section-label">Answer</span>
+        <span id="answer-model" class="model-tag mono"></span>
+      </div>
+      <div id="answer-body" class="answer-body"></div>
+    </section>
+
+    <section id="clips-section" class="clips-section hidden">
+      <div class="section-header">
+        <span id="clips-heading" class="section-label">Sources</span>
+        <span id="clips-meta" class="clips-meta mono"></span>
+      </div>
+      <div id="clips-list" class="clips-list"></div>
+    </section>
+  </main>
+</Layout>
+
+<script>
+  interface ChunkResult {
+    id: number;
+    episode_id: string;
+    episode_title: string | null;
+    chunk_index: number;
+    speaker_name: string;
+    text_content: string;
+    start_time: number;
+    end_time: number;
+    youtube_timestamp_url: string | null;
+    token_count: number;
+    similarity: number;
+  }
+
+  interface EpisodeSummary {
+    episode_id: string;
+    title: string | null;
+    youtube_url: string;
+    duration_seconds: number | null;
+    chunk_count: number;
+  }
+
+  interface SpeakerSummary {
+    speaker_name: string;
+    chunk_count: number;
+    episode_count: number;
+  }
+
+  const mainEl = document.querySelector<HTMLElement>('main.container');
+  const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
+
+  const statusPill = document.getElementById('status-pill')!;
+  const statusText = document.getElementById('status-text')!;
+  const themeToggle = document.getElementById('theme-toggle') as HTMLButtonElement;
+  const themeIcon = document.getElementById('theme-icon')!;
+  const themeLabel = document.getElementById('theme-label')!;
+  const searchForm = document.getElementById('search-form') as HTMLFormElement;
+  const queryInput = document.getElementById('query-input') as HTMLInputElement;
+  const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement;
+  const submitLabel = submitBtn.querySelector('.btn-label')!;
+  const speakerSelect = document.getElementById('speaker-select') as HTMLSelectElement;
+  const episodeSelect = document.getElementById('episode-select') as HTMLSelectElement;
+  const topkSelect = document.getElementById('topk-select') as HTMLSelectElement;
+  const errorBanner = document.getElementById('error-banner')!;
+  const loadingState = document.getElementById('loading-state')!;
+  const loadingText = document.getElementById('loading-text')!;
+  const answerSection = document.getElementById('answer-section')!;
+  const answerBody = document.getElementById('answer-body')!;
+  const answerModel = document.getElementById('answer-model')!;
+  const clipsSection = document.getElementById('clips-section')!;
+  const clipsHeading = document.getElementById('clips-heading')!;
+  const clipsMeta = document.getElementById('clips-meta')!;
+  const clipsList = document.getElementById('clips-list')!;
+  const examplesBar = document.getElementById('examples-bar')!;
+
+  const EXAMPLES_BY_MODE: Record<'query' | 'search', string[]> = {
+    query: [
+      'Who did Mikey V pick to win the Masters?',
+      'What did Bob say about Sugar Sean?',
+      'What did they say about the NFL draft?',
+      'Who went out the night before the show?',
+    ],
+    search: [
+      'Masters pick',
+      'Sugar Sean',
+      'NFL draft',
+      'steakhouse vibe',
+    ],
+  };
+
+  const PLACEHOLDER_BY_MODE: Record<'query' | 'search', string> = {
+    query: "Ask a question about the show (e.g., Who did Mikey V pick to win the Masters?)...",
+    search: "Search for a topic, quote, or moment (e.g., Sugar Sean, Masters pick)...",
+  };
+
+  let currentMode: 'query' | 'search' = 'query';
+  let activeController: AbortController | null = null;
+
+  function syncThemeButton() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    themeIcon.textContent = isDark ? '☀' : '☾';
+    themeLabel.textContent = isDark ? 'Light' : 'Dark';
+  }
+
+  themeToggle.addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme');
+    const next = current === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('bds-theme', next);
+    syncThemeButton();
+  });
+
+  syncThemeButton();
+
+  function escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function formatTimestamp(seconds: number): string {
+    const total = Math.max(0, Math.floor(seconds));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
+  }
+
+  function formatDurationMin(seconds: number | null): string {
+    if (!seconds) return '';
+    return `${Math.round(seconds / 60)}m`;
+  }
+
+  function renderExampleChips(mode: 'query' | 'search') {
+    const chipsHtml = EXAMPLES_BY_MODE[mode]
+      .map(
+        (q, idx) =>
+          `<button type="button" class="example-chip chip-animate" style="animation-delay: ${idx * 55}ms" data-query="${escapeHtml(q)}">${escapeHtml(q)}</button>`
+      )
+      .join('');
+    examplesBar.innerHTML = `<span class="examples-label">Try:</span>${chipsHtml}`;
+  }
+
+  function formatAnswerWithCitations(answer: string, isStreaming = false): string {
+    const escaped = escapeHtml(answer);
+    const withCitations = escaped.replace(
+      /\[(\d+)\]/g,
+      '<a href="#clip-$1" class="cite-pill mono" data-cite="$1">$1</a>'
+    );
+    const cursor = isStreaming ? '<span class="typing-cursor" aria-hidden="true"></span>' : '';
+    const paragraphs = withCitations
+      .split(/\n{2,}/)
+      .map((para) => para.replace(/\n/g, '<br />'));
+
+    if (!paragraphs.length) {
+      return cursor ? `<p>${cursor}</p>` : '';
+    }
+    const lastIdx = paragraphs.length - 1;
+    paragraphs[lastIdx] = `${paragraphs[lastIdx]}${cursor}`;
+    return paragraphs.map((para) => `<p>${para}</p>`).join('');
+  }
+
+  function showError(message: string) {
+    errorBanner.textContent = message;
+    errorBanner.classList.remove('hidden');
+  }
+
+  function clearError() {
+    errorBanner.classList.add('hidden');
+    errorBanner.textContent = '';
+  }
+
+  function renderClips(chunks: ChunkResult[]) {
+    if (!chunks.length) {
+      clipsSection.classList.remove('hidden');
+      clipsHeading.textContent = 'Sources';
+      clipsMeta.textContent = '0 clips';
+      clipsList.innerHTML =
+        '<div class="empty-card">No matching clips found for those filters. Try broadening your query or clearing filters.</div>';
+      return;
+    }
+
+    clipsSection.classList.remove('hidden');
+    clipsHeading.textContent = currentMode === 'query' ? 'Sources' : 'Matched Clips';
+    clipsMeta.textContent = `${chunks.length} clip${chunks.length === 1 ? '' : 's'}`;
+
+    clipsList.innerHTML = chunks
+      .map((chunk, index) => {
+        const num = index + 1;
+        const startLabel = formatTimestamp(chunk.start_time);
+        const endLabel = formatTimestamp(chunk.end_time);
+        const matchPct = Math.round(chunk.similarity * 100);
+        const epLabel = chunk.episode_title || `Episode ${chunk.episode_id}`;
+        const ytBtn = chunk.youtube_timestamp_url
+          ? `<a class="yt-link" href="${escapeHtml(chunk.youtube_timestamp_url)}" target="_blank" rel="noopener noreferrer">Watch on YouTube (${startLabel}) ↗</a>`
+          : '';
+
+        return `
+          <article id="clip-${num}" class="clip-card">
+            <div class="clip-top">
+              <div class="clip-badges">
+                <span class="clip-num mono">${num}</span>
+                <span class="speaker-badge">${escapeHtml(chunk.speaker_name)}</span>
+                <span class="ep-title" title="${escapeHtml(epLabel)}">${escapeHtml(epLabel)}</span>
+              </div>
+              <span class="sim-badge mono" title="Timestamp and cosine similarity">${startLabel}–${endLabel} · ${matchPct}%</span>
+            </div>
+            <p class="clip-text">${escapeHtml(chunk.text_content)}</p>
+            <div class="clip-footer">
+              ${ytBtn}
+              <span class="token-meta mono">${chunk.token_count} tok</span>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadCatalog() {
+    try {
+      const [healthRes, speakersRes, episodesRes] = await Promise.all([
+        fetch(`${API_URL}/health`),
+        fetch(`${API_URL}/speakers`),
+        fetch(`${API_URL}/episodes`),
+      ]);
+
+      if (!healthRes.ok) throw new Error('Health check failed');
+      const health = await healthRes.json();
+
+      statusPill.classList.remove('status-loading', 'status-offline');
+      statusPill.classList.add('status-online');
+      const epCount = health.episode_count;
+      statusText.textContent = `${epCount} episode${epCount === 1 ? '' : 's'} indexed`;
+
+      if (speakersRes.ok) {
+        const speakers: SpeakerSummary[] = await speakersRes.json();
+        speakers
+          .filter(
+            (s) =>
+              !s.speaker_name.startsWith('SPEAKER_') &&
+              s.speaker_name.toUpperCase() !== 'UNKNOWN'
+          )
+          .forEach((s) => {
+            const opt = document.createElement('option');
+            opt.value = s.speaker_name;
+            opt.textContent = `${s.speaker_name} (${s.chunk_count})`;
+            speakerSelect.appendChild(opt);
+          });
+      }
+
+      if (episodesRes.ok) {
+        const episodes: EpisodeSummary[] = await episodesRes.json();
+        episodes.forEach((ep) => {
+          const opt = document.createElement('option');
+          opt.value = ep.episode_id;
+          const label = ep.title || ep.episode_id;
+          const dur = formatDurationMin(ep.duration_seconds);
+          opt.textContent = dur ? `${label} (${dur})` : label;
+          episodeSelect.appendChild(opt);
+        });
+      }
+    } catch {
+      statusPill.classList.remove('status-loading', 'status-online');
+      statusPill.classList.add('status-offline');
+      statusText.textContent = 'API offline';
+    }
+  }
+
+  async function runStreamingQuery(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ) {
+    const res = await fetch(`${API_URL}/query/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Request failed (${res.status})`);
+    }
+    if (!res.body) {
+      throw new Error('Streaming response body unavailable.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulatedAnswer = '';
+
+    const handleEvent = (rawBlock: string) => {
+      let eventName = 'message';
+      const dataLines: string[] = [];
+
+      for (const line of rawBlock.split(/\r?\n/)) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (!dataLines.length) return;
+      const data = JSON.parse(dataLines.join('\n'));
+
+      if (eventName === 'sources') {
+        loadingState.classList.add('hidden');
+        answerModel.textContent = data.model || 'gpt-4o-mini';
+        answerBody.innerHTML = formatAnswerWithCitations('', true);
+        answerSection.classList.remove('hidden');
+        renderClips(data.sources || []);
+      } else if (eventName === 'token') {
+        accumulatedAnswer += data.token || '';
+        answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, true);
+      } else if (eventName === 'done') {
+        answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, false);
+      } else if (eventName === 'error') {
+        throw new Error(data.detail || 'Streaming error from Query API.');
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const block of blocks) {
+        if (block.trim()) handleEvent(block);
+      }
+    }
+
+    if (buffer.trim()) {
+      handleEvent(buffer);
+    }
+    answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, false);
+  }
+
+  async function runSearch(query: string) {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+
+    if (activeController) {
+      activeController.abort();
+    }
+    const controller = new AbortController();
+    activeController = controller;
+
+    clearError();
+    answerSection.classList.add('hidden');
+    clipsSection.classList.add('hidden');
+    loadingState.classList.remove('hidden');
+    loadingText.textContent = 'Searching Neon pgvector archive...';
+    submitBtn.disabled = true;
+
+    const payload: Record<string, unknown> = {
+      query: trimmed,
+      top_k: Number(topkSelect.value || 5),
+    };
+    if (speakerSelect.value) payload.speaker_name = speakerSelect.value;
+    if (episodeSelect.value) payload.episode_id = episodeSelect.value;
+
+    try {
+      if (currentMode === 'query') {
+        await runStreamingQuery(payload, controller.signal);
+      } else {
+        const res = await fetch(`${API_URL}/search`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || `Request failed (${res.status})`);
+        }
+
+        const data = await res.json();
+        renderClips(data.results || []);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Unexpected error calling Query API.';
+      showError(`${msg} Make sure services/query_api is running at ${API_URL}.`);
+    } finally {
+      if (activeController === controller) {
+        loadingState.classList.add('hidden');
+        submitBtn.disabled = false;
+        activeController = null;
+      }
+    }
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('.mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode: 'query' | 'search' =
+        btn.dataset.mode === 'search' ? 'search' : 'query';
+      if (nextMode === currentMode) return;
+
+      document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentMode = nextMode;
+      queryInput.placeholder = PLACEHOLDER_BY_MODE[nextMode];
+      submitLabel.textContent = nextMode === 'query' ? 'Ask →' : 'Search →';
+      renderExampleChips(currentMode);
+    });
+  });
+
+  examplesBar.addEventListener('click', (e) => {
+    const target = (e.target as HTMLElement).closest<HTMLButtonElement>('.example-chip');
+    if (!target) return;
+    const q = target.dataset.query || '';
+    queryInput.value = q;
+    runSearch(q);
+  });
+
+  answerBody.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (target.matches('.cite-pill')) {
+      const id = target.getAttribute('data-cite');
+      const card = id ? document.getElementById(`clip-${id}`) : null;
+      if (card) {
+        e.preventDefault();
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.remove('highlight');
+        void card.offsetWidth;
+        card.classList.add('highlight');
+      }
+    }
+  });
+
+  searchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    runSearch(queryInput.value);
+  });
+
+  loadCatalog();
+</script>
+
+<style>
+  .container {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 5rem;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-bottom: 1.25rem;
+    margin-bottom: 2.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent-blue), var(--accent-green));
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .status-pill .dot {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+
+  .status-pill.status-online .dot {
+    background: var(--status-online);
+    box-shadow: 0 0 0 2px var(--accent-green-soft);
+  }
+
+  .status-pill.status-offline .dot {
+    background: var(--status-offline);
+  }
+
+  .theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.25rem 0.7rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .theme-btn:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .hero {
+    text-align: center;
+    margin-bottom: 1.85rem;
+  }
+
+  h1 {
+    font-size: clamp(1.8rem, 4vw, 2.35rem);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+    margin-bottom: 0.5rem;
+  }
+
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 0.96rem;
+  }
+
+  .search-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.9rem 1rem 1rem;
+    box-shadow: var(--shadow-panel);
+    margin-bottom: 2rem;
+    transition: border-color 0.15s ease;
+  }
+
+  .search-panel:focus-within {
+    border-color: var(--accent-blue-border);
+  }
+
+  .search-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-bottom: 0.75rem;
+  }
+
+  #query-input {
+    flex: 1;
+    background: transparent;
+    color: var(--text);
+    border: none;
+    padding: 0.45rem 0.35rem;
+    font-size: 0.98rem;
+    font-family: inherit;
+    outline: none;
+  }
+
+  #query-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  #submit-btn {
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    border: none;
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 1.05rem;
+    font-weight: 600;
+    font-size: 0.85rem;
+    font-family: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+  }
+
+  #submit-btn:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  #submit-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-top: 0.7rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .mode-toggle {
+    display: inline-flex;
+    gap: 0.25rem;
+    background: var(--surface-subtle);
+    padding: 3px;
+    border-radius: 9px;
+  }
+
+  .mode-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.34rem 0.75rem;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .mode-btn.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .filter-field select {
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.34rem 0.55rem;
+    font-size: 0.8rem;
+    font-family: inherit;
+    max-width: 210px;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+
+  .filter-field select:focus {
+    outline: none;
+    border-color: var(--accent-blue);
+  }
+
+  .examples {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .examples :global(.examples-label) {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    margin-right: 0.15rem;
+  }
+
+  .examples :global(.example-chip) {
+    background: var(--surface-hover);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.24rem 0.68rem;
+    font-size: 0.78rem;
+    font-family: inherit;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .examples :global(.example-chip:hover) {
+    color: var(--accent-blue);
+    border-color: var(--accent-blue-border);
+    background: var(--accent-blue-soft);
+  }
+
+  .examples :global(.chip-animate) {
+    opacity: 0;
+    transform: translateX(-10px);
+    animation: chipFadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes chipFadeIn {
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  .hidden {
+    display: none !important;
+  }
+
+  .error-banner {
+    background: var(--error-bg);
+    border: 1px solid var(--error-border);
+    color: var(--error-text);
+    border-radius: var(--radius-sm);
+    padding: 0.85rem 1rem;
+    margin-bottom: 1.5rem;
+    font-size: 0.88rem;
+  }
+
+  .loading-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 2.25rem 1rem;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+  }
+
+  .spinner {
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--accent-blue);
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.85rem;
+  }
+
+  .section-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+  }
+
+  .model-tag,
+  .clips-meta {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  /* Clean Perplexity-style editorial answer (no heavy outer box) */
+  .answer-section {
+    padding-bottom: 1.75rem;
+    margin-bottom: 1.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .answer-body :global(p) {
+    margin-bottom: 0.85rem;
+    font-size: 0.98rem;
+    line-height: 1.75;
+    color: var(--text);
+  }
+
+  .answer-body :global(p:last-child) {
+    margin-bottom: 0;
+  }
+
+  .answer-body :global(.cite-pill) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent-blue);
+    background: var(--accent-blue-soft);
+    border: 1px solid var(--accent-blue-border);
+    border-radius: 999px;
+    padding: 0 0.35rem;
+    margin: 0 0.12rem;
+    vertical-align: 1px;
+    transition: background-color 0.15s ease;
+  }
+
+  .answer-body :global(.cite-pill:hover) {
+    background: var(--accent-blue);
+    color: #ffffff;
+  }
+
+  .answer-body :global(.typing-cursor) {
+    display: inline-block;
+    width: 7px;
+    height: 1.05em;
+    margin-left: 3px;
+    vertical-align: text-bottom;
+    background: var(--accent-blue);
+    border-radius: 2px;
+    animation: blink 0.9s steps(2, start) infinite;
+  }
+
+  @keyframes blink {
+    0%,
+    49% {
+      opacity: 1;
+    }
+    50%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  .clips-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .clips-list :global(.clip-card) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 1rem 1.15rem;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.2s ease, background-color 0.2s ease;
+  }
+
+  .clips-list :global(.clip-card:hover) {
+    border-color: var(--border-strong);
+  }
+
+  .clips-list :global(.clip-card.highlight) {
+    animation: flash 1.4s ease;
+  }
+
+  @keyframes flash {
+    0% {
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px var(--accent-blue-soft);
+    }
+    100% {
+      border-color: var(--border);
+      box-shadow: var(--shadow-card);
+    }
+  }
+
+  .clips-list :global(.clip-top) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .clips-list :global(.clip-badges) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
+  .clips-list :global(.clip-num) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.35rem;
+    height: 1.35rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 0 0.35rem;
+  }
+
+  .clips-list :global(.speaker-badge) {
+    font-size: 0.76rem;
+    font-weight: 600;
+    background: var(--accent-green-soft);
+    color: var(--accent-green);
+    border: 1px solid var(--accent-green-border);
+    padding: 0.12rem 0.55rem;
+    border-radius: 999px;
+  }
+
+  .clips-list :global(.ep-title) {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .clips-list :global(.sim-badge) {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  .clips-list :global(.clip-text) {
+    font-size: 0.91rem;
+    color: var(--text-secondary);
+    line-height: 1.65;
+    margin-bottom: 0.8rem;
+  }
+
+  .clips-list :global(.clip-footer) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .clips-list :global(.yt-link) {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--accent-blue);
+  }
+
+  .clips-list :global(.yt-link:hover) {
+    text-decoration: underline;
+  }
+
+  .clips-list :global(.token-meta) {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+  }
+
+  .clips-list :global(.empty-card) {
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: 13px;
+    padding: 2rem;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+  }
+
+  @media (max-width: 640px) {
+    .topbar {
+      flex-wrap: wrap;
+    }
+
+    .search-input-wrap {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    #submit-btn {
+      width: 100%;
+      padding: 0.7rem;
+    }
+  }
+</style>

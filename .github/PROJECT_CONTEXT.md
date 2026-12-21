@@ -39,5 +39,7 @@
   * Completed `HybridSemanticChunker` parameter sweeps (`data/sweep_results.json`, `data/sweep_results_v2.json`) and locked `window_size=2`, `breakpoint_percentile=95.0`, `max_tokens=400` (79.0% Semantic Split Ratio, 192.2 avg tokens).
   * Created Neon `pgvector` SQL schema (`services/ingestion/sql/`), embed-and-load CLI (`uv run load-db`), and async speaker identity resolver (`uv run resolve-speakers`).
   * Provisioned Neon PostgreSQL (`steep-mode-82578685`), loaded all 3 Golden Samples (314 chunks, HNSW index active), and resolved 97.1% of speaker labels via SQL `UPDATE` without re-embedding.
-  * Built and verified `services/query_api/` (FastAPI + `psycopg_pool` + `pgvector` + `gpt-4o-mini` RAG with `/health`, `/episodes`, `/speakers`, `/search`, `/query`).
-* **Active Focus:** Building `apps/web/` (Astro SSG static frontend wired to `services/query_api/`), followed by Stage 2 archive backfill and Docker/Terraform IaC.
+  * Built and verified `services/query_api/` (FastAPI + `psycopg_pool` + `pgvector` + `gpt-4o-mini` RAG with `/health`, `/episodes`, `/speakers`, `/search`, `/query`, and SSE `/query/stream`).
+  * Built `apps/web/` (Astro SSG Minimalist Studio frontend with Light/Dark mode, SSE streaming answers, clickable citations, filtered resolved speakers, and YouTube episode titles).
+  * Backfilled YouTube episode titles into Neon via oEmbed (`load-db --backfill-titles`).
+* **Active Focus:** Improving chunk speaker attribution (dominant speaker), adding Option 2A community speaker correction queue (`speaker_corrections` + admin review), Stage 2 archive backfill, and Docker/Terraform IaC.

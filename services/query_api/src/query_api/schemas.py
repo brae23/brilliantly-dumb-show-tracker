@@ -46,6 +46,7 @@ class SearchRequest(BaseModel):
 class ChunkResult(BaseModel):
     id: int
     episode_id: str
+    episode_title: Optional[str] = None
     chunk_index: int
     speaker_name: str
     text_content: str
