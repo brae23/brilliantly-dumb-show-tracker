@@ -9,3 +9,6 @@ __pycache__/
 .neon
 node_modules/
 .env.local
+data/archive/
+data/backfill_manifest.json
+data/backfill_state.json

@@ -82,20 +82,20 @@ def _clear_cuda_cache() -> None:
         torch.cuda.empty_cache()
 
 
-def transcribe_video(video_file: Path) -> Path:
+def transcribe_video(video_file: Path, batch_size: int = 16) -> Path:
     """Transcribe the given video file using WhisperX with Pyannote speaker diarization.
     Outputs in a JSON file with the same name as the video file, but with a `.json` extension.
 
     Args:
         video_file (Path): Path to the video file to transcribe.
-        None: HuggingFace user token for Pyannote model is read from the HF_TOKEN environment variable.
+        batch_size (int): WhisperX inference batch size (use 8 for lower power/thermal draw on USB-C).
 
     Returns:
         Path: Path to the transcription json file.
     """
     DEVICE = "cuda"
     COMPUTE_TYPE = "float16"  # FP16 takes full advantage of RTX 4060 Tensor Cores
-    BATCH_SIZE = 16
+    BATCH_SIZE = batch_size
     token = os.getenv("HF_TOKEN")
     if not token:
         raise ValueError(
