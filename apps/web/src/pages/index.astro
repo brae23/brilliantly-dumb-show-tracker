@@ -49,6 +49,7 @@ const exampleQueries = [
           <input
             id="query-input"
             type="text"
+            maxlength="300"
             placeholder="Ask a question about the show (e.g., Who did Mikey V pick to win the Masters?)..."
             autocomplete="off"
             required
@@ -279,8 +280,14 @@ const exampleQueries = [
     return paragraphs.map((para) => `<p>${para}</p>`).join('');
   }
 
-  function showError(message: string) {
-    errorBanner.textContent = message;
+  function showError(message: string, showRawClipsCta = false) {
+    if (showRawClipsCta) {
+      errorBanner.innerHTML =
+        `<div class="error-row"><span>${escapeHtml(message)}</span>` +
+        `<button type="button" class="switch-clips-btn">Switch to Raw Clips →</button></div>`;
+    } else {
+      errorBanner.textContent = message;
+    }
     errorBanner.classList.remove('hidden');
   }
 
@@ -421,7 +428,11 @@ const exampleQueries = [
 
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.detail || `Request failed (${res.status})`);
+      const err = new Error(errBody.detail || `Request failed (${res.status})`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
     }
     if (!res.body) {
       throw new Error('Streaming response body unavailable.');
@@ -498,9 +509,10 @@ const exampleQueries = [
     loadingText.textContent = 'Searching Neon pgvector archive...';
     submitBtn.disabled = true;
 
+    const requestedTopK = Number(topkSelect.value || 5);
     const payload: Record<string, unknown> = {
       query: trimmed,
-      top_k: Number(topkSelect.value || 5),
+      top_k: currentMode === 'query' ? Math.min(requestedTopK, 8) : requestedTopK,
     };
     if (speakerSelect.value) payload.speaker_name = speakerSelect.value;
     if (episodeSelect.value) payload.episode_id = episodeSelect.value;
@@ -518,7 +530,11 @@ const exampleQueries = [
 
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.detail || `Request failed (${res.status})`);
+          const err = new Error(errBody.detail || `Request failed (${res.status})`) as Error & {
+            status?: number;
+          };
+          err.status = res.status;
+          throw err;
         }
 
         const data = await res.json();
@@ -528,8 +544,13 @@ const exampleQueries = [
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
+      const status = (err as { status?: number })?.status;
       const msg = err instanceof Error ? err.message : 'Unexpected error calling Query API.';
-      showError(`${msg} Make sure services/query_api is running at ${API_URL}.`);
+      if (status === 429) {
+        showError(msg, currentMode === 'query');
+      } else {
+        showError(`${msg} Make sure services/query_api is running at ${API_URL}.`);
+      }
     } finally {
       if (activeController === controller) {
         loadingState.classList.add('hidden');
@@ -580,6 +601,16 @@ const exampleQueries = [
   searchForm.addEventListener('submit', (e) => {
     e.preventDefault();
     runSearch(queryInput.value);
+  });
+
+  errorBanner.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (!target.matches('.switch-clips-btn')) return;
+    const rawBtn = document.querySelector<HTMLButtonElement>('.mode-btn[data-mode="search"]');
+    rawBtn?.click();
+    if (queryInput.value.trim()) {
+      runSearch(queryInput.value);
+    }
   });
 
   clipsList.addEventListener('click', (e) => {
@@ -943,6 +974,27 @@ const exampleQueries = [
     padding: 0.85rem 1rem;
     margin-bottom: 1.5rem;
     font-size: 0.88rem;
+  }
+
+  .error-banner :global(.error-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .error-banner :global(.switch-clips-btn) {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    padding: 0.34rem 0.75rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
   }
 
   .loading-state {

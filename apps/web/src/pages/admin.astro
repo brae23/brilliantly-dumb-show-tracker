@@ -4,7 +4,7 @@ import Layout from '../layouts/Layout.astro';
 const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
 ---
 
-<Layout title="Admin Review Queue — The Brilliantly Dumb Show">
+<Layout title="Admin Dashboard — The Brilliantly Dumb Show">
   <main class="container" data-api-url={apiBaseUrl}>
     <nav class="topbar">
       <a href="/" class="brand">
@@ -18,9 +18,9 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     </nav>
 
     <header class="header">
-      <h1>Speaker Correction Queue</h1>
+      <h1>Admin Dashboard</h1>
       <p class="subtitle">
-        Review community speaker suggestions and approve or reject them with one click.
+        Review speaker corrections, track daily query volume, and inspect error logs.
       </p>
     </header>
 
@@ -33,18 +33,45 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
           autocomplete="off"
           required
         />
-        <select id="status-filter" aria-label="Filter status">
+        <button type="submit" class="btn-primary">Load Dashboard</button>
+      </form>
+      <p id="admin-status" class="admin-status"></p>
+    </section>
+
+    <div class="tabs-bar">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="queue">Speaker Queue</button>
+        <button type="button" class="tab-btn" data-tab="analytics">Analytics &amp; Logs</button>
+      </div>
+
+      <div id="queue-controls" class="tab-controls">
+        <select id="status-filter" aria-label="Filter correction status">
           <option value="pending" selected>Pending</option>
           <option value="approved">Approved</option>
           <option value="rejected">Rejected</option>
           <option value="all">All</option>
         </select>
-        <button type="submit" class="btn-primary">Load Queue</button>
-      </form>
-      <p id="admin-status" class="admin-status"></p>
+      </div>
+
+      <div id="analytics-controls" class="tab-controls hidden">
+        <select id="days-filter" aria-label="Analytics time range">
+          <option value="7" selected>Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30">Last 30 days</option>
+        </select>
+      </div>
+    </div>
+
+    <section id="queue-panel" class="panel">
+      <div id="queue-list" class="queue-list"></div>
     </section>
 
-    <section id="queue-list" class="queue-list"></section>
+    <section id="analytics-panel" class="panel hidden">
+      <div id="kpi-grid" class="kpi-grid"></div>
+      <div id="daily-section" class="sub-section"></div>
+      <div id="errors-section" class="sub-section"></div>
+      <div id="recent-section" class="sub-section"></div>
+    </section>
   </main>
 </Layout>
 
@@ -64,6 +91,43 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     created_at: string;
   }
 
+  interface DailyQueryStat {
+    day: string;
+    total_queries: number;
+    rag_queries: number;
+    search_queries: number;
+    unique_users: number;
+    error_count: number;
+    avg_latency_ms: number;
+  }
+
+  interface QueryLogEntry {
+    id: number;
+    mode: string;
+    query_text: string;
+    speaker_filter: string | null;
+    episode_filter: string | null;
+    result_count: number;
+    latency_ms: number;
+    status_code: number;
+    error_message: string | null;
+    created_at: string;
+  }
+
+  interface AnalyticsResponse {
+    days: number;
+    queries_today: number;
+    unique_users_today: number;
+    total_queries_window: number;
+    rag_queries_window: number;
+    search_queries_window: number;
+    error_count_window: number;
+    avg_latency_ms_window: number;
+    daily: DailyQueryStat[];
+    recent_queries: QueryLogEntry[];
+    recent_errors: QueryLogEntry[];
+  }
+
   const mainEl = document.querySelector<HTMLElement>('main.container');
   const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
 
@@ -73,8 +137,19 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   const authForm = document.getElementById('auth-form') as HTMLFormElement;
   const adminKeyInput = document.getElementById('admin-key-input') as HTMLInputElement;
   const statusFilter = document.getElementById('status-filter') as HTMLSelectElement;
+  const daysFilter = document.getElementById('days-filter') as HTMLSelectElement;
   const adminStatus = document.getElementById('admin-status')!;
+  const queuePanel = document.getElementById('queue-panel')!;
+  const analyticsPanel = document.getElementById('analytics-panel')!;
+  const queueControls = document.getElementById('queue-controls')!;
+  const analyticsControls = document.getElementById('analytics-controls')!;
   const queueList = document.getElementById('queue-list')!;
+  const kpiGrid = document.getElementById('kpi-grid')!;
+  const dailySection = document.getElementById('daily-section')!;
+  const errorsSection = document.getElementById('errors-section')!;
+  const recentSection = document.getElementById('recent-section')!;
+
+  let activeTab: 'queue' | 'analytics' = 'queue';
 
   function syncThemeButton() {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -106,6 +181,11 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     return `${m}:${s}`;
   }
 
+  function formatDateTime(iso: string): string {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  }
+
   const savedKey = sessionStorage.getItem('bds-admin-key');
   if (savedKey) adminKeyInput.value = savedKey;
 
@@ -128,10 +208,10 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
       }
 
       const items: CorrectionRecord[] = await res.json();
-      adminStatus.textContent = `Showing ${items.length} ${statusFilter.value} correction(s).`;
+      adminStatus.textContent = `Showing ${items.length} ${statusFilter.value} speaker correction(s).`;
 
       if (!items.length) {
-        queueList.innerHTML = '<div class="empty-card">Queue is clear!</div>';
+        queueList.innerHTML = '<div class="empty-card">Speaker correction queue is clear!</div>';
         return;
       }
 
@@ -175,13 +255,162 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     }
   }
 
+  async function loadAnalytics() {
+    const key = adminKeyInput.value.trim();
+    if (!key) return;
+    sessionStorage.setItem('bds-admin-key', key);
+
+    adminStatus.textContent = 'Loading analytics...';
+    adminStatus.className = 'admin-status';
+
+    try {
+      const res = await fetch(
+        `${API_URL}/admin/analytics?days=${encodeURIComponent(daysFilter.value)}`,
+        { headers: { 'X-Admin-Key': key } }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+
+      const data: AnalyticsResponse = await res.json();
+      adminStatus.textContent = `Loaded analytics for the last ${data.days} days.`;
+
+      kpiGrid.innerHTML = `
+        <div class="kpi-card">
+          <span class="kpi-label">Queries Today</span>
+          <span class="kpi-value mono">${data.queries_today}</span>
+          <span class="kpi-sub">${data.unique_users_today} unique user(s)</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">${data.days}-Day Queries</span>
+          <span class="kpi-value mono">${data.total_queries_window}</span>
+          <span class="kpi-sub">${data.rag_queries_window} AI · ${data.search_queries_window} Clips</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Avg Latency</span>
+          <span class="kpi-value mono">${data.avg_latency_ms_window}ms</span>
+          <span class="kpi-sub">last ${data.days} days</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Errors (${data.days}d)</span>
+          <span class="kpi-value mono ${data.error_count_window > 0 ? 'err-val' : ''}">${data.error_count_window}</span>
+          <span class="kpi-sub">4xx &amp; 5xx responses</span>
+        </div>
+      `;
+
+      dailySection.innerHTML = `
+        <h2 class="sub-heading">Daily Breakdown</h2>
+        ${
+          data.daily.length
+            ? `<div class="table-wrap"><table class="data-table">
+                <thead>
+                  <tr><th>Date</th><th>Total</th><th>Ask AI</th><th>Raw Clips</th><th>Unique</th><th>Errors</th><th>Avg Latency</th></tr>
+                </thead>
+                <tbody>
+                  ${data.daily
+                    .map(
+                      (d) =>
+                        `<tr>
+                          <td class="mono">${escapeHtml(d.day)}</td>
+                          <td class="mono"><strong>${d.total_queries}</strong></td>
+                          <td class="mono">${d.rag_queries}</td>
+                          <td class="mono">${d.search_queries}</td>
+                          <td class="mono">${d.unique_users}</td>
+                          <td class="mono ${d.error_count > 0 ? 'err-val' : ''}">${d.error_count}</td>
+                          <td class="mono">${d.avg_latency_ms}ms</td>
+                        </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table></div>`
+            : '<div class="empty-card">No queries logged yet in this window.</div>'
+        }
+      `;
+
+      errorsSection.innerHTML = `
+        <h2 class="sub-heading">Recent Errors</h2>
+        ${
+          data.recent_errors.length
+            ? `<div class="log-list">${data.recent_errors
+                .map(
+                  (e) => `
+                  <div class="log-item log-err">
+                    <div class="log-top">
+                      <span class="mono err-badge">${e.status_code} · ${escapeHtml(e.mode)}</span>
+                      <span class="mono log-time">${escapeHtml(formatDateTime(e.created_at))}</span>
+                    </div>
+                    <div class="log-query">${escapeHtml(e.query_text)}</div>
+                    <div class="log-err-msg mono">${escapeHtml(e.error_message || 'Unknown error')}</div>
+                  </div>`
+                )
+                .join('')}</div>`
+            : '<div class="empty-card">No recent errors logged.</div>'
+        }
+      `;
+
+      recentSection.innerHTML = `
+        <h2 class="sub-heading">Recent Queries</h2>
+        ${
+          data.recent_queries.length
+            ? `<div class="log-list">${data.recent_queries
+                .map(
+                  (q) => `
+                  <div class="log-item">
+                    <div class="log-top">
+                      <span class="mono mode-pill">${escapeHtml(q.mode)} · ${q.status_code} · ${q.result_count} clips · ${q.latency_ms}ms</span>
+                      <span class="mono log-time">${escapeHtml(formatDateTime(q.created_at))}</span>
+                    </div>
+                    <div class="log-query">${escapeHtml(q.query_text)}</div>
+                  </div>`
+                )
+                .join('')}</div>`
+            : '<div class="empty-card">No queries logged yet.</div>'
+        }
+      `;
+    } catch (err) {
+      adminStatus.textContent = err instanceof Error ? err.message : 'Failed to load analytics.';
+      adminStatus.classList.add('err');
+    }
+  }
+
+  function refreshActiveTab() {
+    if (activeTab === 'queue') {
+      loadQueue();
+    } else {
+      loadAnalytics();
+    }
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.dataset.tab === 'analytics' ? 'analytics' : 'queue';
+      if (nextTab === activeTab) return;
+      activeTab = nextTab;
+
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      queuePanel.classList.toggle('hidden', activeTab !== 'queue');
+      analyticsPanel.classList.toggle('hidden', activeTab !== 'analytics');
+      queueControls.classList.toggle('hidden', activeTab !== 'queue');
+      analyticsControls.classList.toggle('hidden', activeTab !== 'analytics');
+
+      if (adminKeyInput.value.trim()) refreshActiveTab();
+    });
+  });
+
   authForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    loadQueue();
+    refreshActiveTab();
   });
 
   statusFilter.addEventListener('change', () => {
     if (adminKeyInput.value.trim()) loadQueue();
+  });
+
+  daysFilter.addEventListener('change', () => {
+    if (adminKeyInput.value.trim()) loadAnalytics();
   });
 
   queueList.addEventListener('click', async (e) => {
@@ -214,14 +443,18 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     }
   });
 
-  if (savedKey) loadQueue();
+  if (savedKey) refreshActiveTab();
 </script>
 
 <style>
   .container {
-    max-width: 780px;
+    max-width: 860px;
     margin: 0 auto;
     padding: 1.5rem 1.25rem 5rem;
+  }
+
+  .hidden {
+    display: none !important;
   }
 
   .topbar {
@@ -263,7 +496,7 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   }
 
   .header {
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.4rem;
   }
 
   h1 {
@@ -282,7 +515,7 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     border: 1px solid var(--border);
     border-radius: 13px;
     padding: 1rem;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
   }
 
   .auth-form {
@@ -292,19 +525,19 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   }
 
   .auth-form input,
-  .auth-form select {
+  .tab-controls select {
     background: var(--surface-hover);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.86rem;
+    padding: 0.45rem 0.75rem;
+    font-size: 0.85rem;
     font-family: inherit;
   }
 
   .auth-form input {
     flex: 1;
-    min-width: 200px;
+    min-width: 220px;
   }
 
   .btn-primary {
@@ -326,6 +559,168 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   }
 
   .admin-status.err {
+    color: var(--error-text);
+  }
+
+  .tabs-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .tabs {
+    display: inline-flex;
+    gap: 0.25rem;
+    background: var(--surface-subtle);
+    padding: 3px;
+    border-radius: 9px;
+  }
+
+  .tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    padding: 0.4rem 0.85rem;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .tab-btn.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 0.8rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .kpi-grid :global(.kpi-card) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .kpi-grid :global(.kpi-label) {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .kpi-grid :global(.kpi-value) {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .kpi-grid :global(.kpi-sub) {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .sub-section {
+    margin-bottom: 1.75rem;
+  }
+
+  .sub-section :global(.sub-heading) {
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 0.75rem;
+  }
+
+  .sub-section :global(.table-wrap) {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .sub-section :global(.data-table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.83rem;
+  }
+
+  .sub-section :global(.data-table th),
+  .sub-section :global(.data-table td) {
+    text-align: left;
+    padding: 0.65rem 0.85rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sub-section :global(.data-table th) {
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .sub-section :global(.data-table tr:last-child td) {
+    border-bottom: none;
+  }
+
+  .sub-section :global(.err-val),
+  .kpi-grid :global(.err-val) {
+    color: var(--error-text);
+  }
+
+  .sub-section :global(.log-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .sub-section :global(.log-item) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.8rem 1rem;
+  }
+
+  .sub-section :global(.log-item.log-err) {
+    border-color: var(--error-border);
+  }
+
+  .sub-section :global(.log-top) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.4rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-bottom: 0.35rem;
+  }
+
+  .sub-section :global(.err-badge) {
+    color: var(--error-text);
+    font-weight: 600;
+  }
+
+  .sub-section :global(.log-query) {
+    font-size: 0.88rem;
+    color: var(--text);
+  }
+
+  .sub-section :global(.log-err-msg) {
+    margin-top: 0.35rem;
+    font-size: 0.78rem;
     color: var(--error-text);
   }
 
@@ -435,12 +830,13 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     color: var(--text-muted);
   }
 
-  .queue-list :global(.empty-card) {
+  .panel :global(.empty-card) {
     background: var(--surface);
     border: 1px dashed var(--border-strong);
     border-radius: 13px;
-    padding: 2rem;
+    padding: 1.75rem;
     text-align: center;
     color: var(--text-muted);
+    font-size: 0.88rem;
   }
 </style>

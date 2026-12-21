@@ -54,6 +54,7 @@ def generate_rag_answer(
     query: str,
     sources: List[ChunkResult],
     model: str,
+    max_tokens: int = 350,
 ) -> str:
     if not sources:
         return "I couldn't find any matching podcast clips in the archive for that query."
@@ -63,6 +64,7 @@ def generate_rag_answer(
     response = client.chat.completions.create(
         model=model,
         temperature=0.2,
+        max_tokens=max_tokens,
         messages=[
             {"role": "system", "content": RAG_SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
@@ -76,6 +78,7 @@ def stream_rag_answer(
     query: str,
     sources: List[ChunkResult],
     model: str,
+    max_tokens: int = 350,
 ) -> Iterator[str]:
     if not sources:
         yield "I couldn't find any matching podcast clips in the archive for that query."
@@ -86,6 +89,7 @@ def stream_rag_answer(
     stream = client.chat.completions.create(
         model=model,
         temperature=0.2,
+        max_tokens=max_tokens,
         stream=True,
         messages=[
             {"role": "system", "content": RAG_SYSTEM_PROMPT},

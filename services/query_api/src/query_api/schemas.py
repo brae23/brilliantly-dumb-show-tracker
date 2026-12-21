@@ -30,8 +30,8 @@ class SpeakerSummary(BaseModel):
 
 
 class SearchRequest(BaseModel):
-    query: str = Field(..., min_length=1, max_length=1000, description="Natural language search query")
-    top_k: int = Field(default=5, ge=1, le=20, description="Number of chunks to return")
+    query: str = Field(..., min_length=1, max_length=300, description="Natural language search query")
+    top_k: int = Field(default=5, ge=1, le=12, description="Number of chunks to return")
     speaker_name: Optional[str] = Field(
         default=None, description="Optional exact speaker_name filter (e.g., 'Bob', 'Mikey V')"
     )
@@ -63,7 +63,7 @@ class SearchResponse(BaseModel):
 
 
 class QueryRequest(SearchRequest):
-    pass
+    top_k: int = Field(default=5, ge=1, le=8, description="Number of source chunks passed to the LLM (max 8)")
 
 
 class QueryResponse(BaseModel):
@@ -102,3 +102,40 @@ class SpeakerUpdateResponse(BaseModel):
     chunk_id: int
     speaker_name: str
     status: str
+
+
+class DailyQueryStat(BaseModel):
+    day: str
+    total_queries: int
+    rag_queries: int
+    search_queries: int
+    unique_users: int
+    error_count: int
+    avg_latency_ms: int
+
+
+class QueryLogEntry(BaseModel):
+    id: int
+    mode: str
+    query_text: str
+    speaker_filter: Optional[str] = None
+    episode_filter: Optional[str] = None
+    result_count: int
+    latency_ms: int
+    status_code: int
+    error_message: Optional[str] = None
+    created_at: datetime
+
+
+class AnalyticsResponse(BaseModel):
+    days: int
+    queries_today: int
+    unique_users_today: int
+    total_queries_window: int
+    rag_queries_window: int
+    search_queries_window: int
+    error_count_window: int
+    avg_latency_ms_window: int
+    daily: List[DailyQueryStat]
+    recent_queries: List[QueryLogEntry]
+    recent_errors: List[QueryLogEntry]

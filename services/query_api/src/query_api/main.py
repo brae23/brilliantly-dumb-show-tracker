@@ -4,22 +4,30 @@ from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import json
+import logging
+import time
+import traceback
 from typing import Iterator, List, Literal, Optional
+import uuid
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAI
 
 from query_api.config import Settings, get_cors_origins, load_settings
 from query_api.db import (
+    RateLimitExceeded,
+    check_and_record_rate_limit,
     create_pool,
     create_speaker_correction,
     get_health_counts,
+    get_query_analytics,
     list_episodes,
     list_speaker_corrections,
     list_speakers,
+    record_query_log,
     review_speaker_correction,
     search_similar_chunks,
     update_chunk_speaker,
@@ -27,6 +35,7 @@ from query_api.db import (
 from query_api.rag import embed_query, generate_rag_answer, stream_rag_answer
 from query_api.schemas import (
     AdminSpeakerUpdateRequest,
+    AnalyticsResponse,
     EpisodeSummary,
     HealthResponse,
     QueryRequest,
@@ -38,6 +47,23 @@ from query_api.schemas import (
     SpeakerSummary,
     SpeakerUpdateResponse,
 )
+
+logger = logging.getLogger("query_api")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+
+
+def _log_json(level: str, event: str, **fields) -> None:
+    payload = {"level": level, "event": event, **fields}
+    line = json.dumps(payload, default=str)
+    if level == "ERROR":
+        logger.error(line)
+    else:
+        logger.info(line)
 
 
 @asynccontextmanager
@@ -72,6 +98,68 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def structured_request_logging(request: Request, call_next):
+        request_id = uuid.uuid4().hex[:12]
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            _log_json(
+                "INFO" if response.status_code < 500 else "ERROR",
+                "http_request",
+                request_id=request_id,
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+                latency_ms=latency_ms,
+            )
+            response.headers["X-Request-Id"] = request_id
+            return response
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            _log_json(
+                "ERROR",
+                "unhandled_exception",
+                request_id=request_id,
+                method=request.method,
+                path=request.url.path,
+                latency_ms=latency_ms,
+                error=str(exc),
+                traceback=traceback.format_exc(),
+            )
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error", "request_id": request_id},
+                headers={"X-Request-Id": request_id},
+            )
+
+    def _safe_record_query(
+        request: Request,
+        mode: str,
+        payload: SearchRequest,
+        result_count: int,
+        start_time: float,
+        status_code: int,
+        error_message: Optional[str] = None,
+    ) -> None:
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
+        try:
+            record_query_log(
+                pool=request.app.state.pool,
+                mode=mode,
+                query_text=payload.query,
+                speaker_filter=payload.speaker_name,
+                episode_filter=payload.episode_id,
+                result_count=result_count,
+                latency_ms=latency_ms,
+                status_code=status_code,
+                client_hash=_reporter_hash(request),
+                error_message=error_message,
+            )
+        except Exception as log_exc:
+            _log_json("ERROR", "query_log_write_failed", error=str(log_exc))
+
     def _require_openai(request: Request) -> OpenAI:
         client = request.app.state.openai
         if client is None:
@@ -81,20 +169,59 @@ def create_app() -> FastAPI:
             )
         return client
 
-    def _require_admin(request: Request, x_admin_key: Optional[str]) -> None:
+    def _is_valid_admin(request: Request, x_admin_key: Optional[str]) -> bool:
         configured = request.app.state.settings.admin_api_key
-        if not configured:
+        return bool(
+            configured
+            and x_admin_key
+            and hmac.compare_digest(x_admin_key.strip(), configured)
+        )
+
+    def _require_admin(request: Request, x_admin_key: Optional[str]) -> None:
+        if not request.app.state.settings.admin_api_key:
             raise HTTPException(
                 status_code=503,
                 detail="ADMIN_API_KEY is not configured on the server.",
             )
-        if not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), configured):
+        if not _is_valid_admin(request, x_admin_key):
             raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key.")
 
     def _reporter_hash(request: Request) -> str:
         forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
         client_ip = forwarded or (request.client.host if request.client else "unknown")
         return hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:32]
+
+    def _enforce_rate_limit(
+        request: Request,
+        bucket: Literal["rag", "search"],
+        x_admin_key: Optional[str],
+    ) -> None:
+        if _is_valid_admin(request, x_admin_key):
+            return
+        settings: Settings = request.app.state.settings
+        try:
+            if bucket == "rag":
+                check_and_record_rate_limit(
+                    pool=request.app.state.pool,
+                    bucket="rag",
+                    client_hash=_reporter_hash(request),
+                    hourly_limit=settings.rag_rate_limit_hourly,
+                    daily_limit=settings.rag_rate_limit_daily,
+                    global_daily_limit=settings.rag_global_daily_limit,
+                )
+            else:
+                check_and_record_rate_limit(
+                    pool=request.app.state.pool,
+                    bucket="search",
+                    client_hash=_reporter_hash(request),
+                    hourly_limit=settings.search_rate_limit_hourly,
+                )
+        except RateLimitExceeded as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health(request: Request) -> HealthResponse:
@@ -121,59 +248,101 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/search", response_model=SearchResponse, tags=["rag"])
-    def search(payload: SearchRequest, request: Request) -> SearchResponse:
+    def search(
+        payload: SearchRequest,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> SearchResponse:
+        started = time.perf_counter()
         client = _require_openai(request)
-        settings: Settings = request.app.state.settings
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
-        results = search_similar_chunks(
-            pool=request.app.state.pool,
-            query_embedding=query_vec,
-            top_k=payload.top_k,
-            speaker_name=payload.speaker_name,
-            episode_id=payload.episode_id,
-            min_similarity=payload.min_similarity,
-        )
-        return SearchResponse(query=payload.query, results=results)
+        try:
+            _enforce_rate_limit(request, "search", x_admin_key)
+            settings: Settings = request.app.state.settings
+            query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+            results = search_similar_chunks(
+                pool=request.app.state.pool,
+                query_embedding=query_vec,
+                top_k=payload.top_k,
+                speaker_name=payload.speaker_name,
+                episode_id=payload.episode_id,
+                min_similarity=payload.min_similarity,
+            )
+            _safe_record_query(request, "search", payload, len(results), started, 200)
+            return SearchResponse(query=payload.query, results=results)
+        except HTTPException as exc:
+            _safe_record_query(request, "search", payload, 0, started, exc.status_code, str(exc.detail))
+            raise
+        except Exception as exc:
+            _safe_record_query(request, "search", payload, 0, started, 500, str(exc))
+            raise
 
     @app.post("/query", response_model=QueryResponse, tags=["rag"])
-    def query(payload: QueryRequest, request: Request) -> QueryResponse:
+    def query(
+        payload: QueryRequest,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> QueryResponse:
+        started = time.perf_counter()
         client = _require_openai(request)
-        settings: Settings = request.app.state.settings
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
-        sources = search_similar_chunks(
-            pool=request.app.state.pool,
-            query_embedding=query_vec,
-            top_k=payload.top_k,
-            speaker_name=payload.speaker_name,
-            episode_id=payload.episode_id,
-            min_similarity=payload.min_similarity,
-        )
-        answer = generate_rag_answer(
-            client=client,
-            query=payload.query,
-            sources=sources,
-            model=settings.chat_model,
-        )
-        return QueryResponse(
-            query=payload.query,
-            answer=answer,
-            model=settings.chat_model,
-            sources=sources,
-        )
+        try:
+            _enforce_rate_limit(request, "rag", x_admin_key)
+            settings: Settings = request.app.state.settings
+            query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+            sources = search_similar_chunks(
+                pool=request.app.state.pool,
+                query_embedding=query_vec,
+                top_k=payload.top_k,
+                speaker_name=payload.speaker_name,
+                episode_id=payload.episode_id,
+                min_similarity=payload.min_similarity,
+            )
+            answer = generate_rag_answer(
+                client=client,
+                query=payload.query,
+                sources=sources,
+                model=settings.chat_model,
+                max_tokens=settings.max_answer_tokens,
+            )
+            _safe_record_query(request, "rag", payload, len(sources), started, 200)
+            return QueryResponse(
+                query=payload.query,
+                answer=answer,
+                model=settings.chat_model,
+                sources=sources,
+            )
+        except HTTPException as exc:
+            _safe_record_query(request, "rag", payload, 0, started, exc.status_code, str(exc.detail))
+            raise
+        except Exception as exc:
+            _safe_record_query(request, "rag", payload, 0, started, 500, str(exc))
+            raise
 
     @app.post("/query/stream", tags=["rag"])
-    def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
+    def query_stream(
+        payload: QueryRequest,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> StreamingResponse:
+        started = time.perf_counter()
         client = _require_openai(request)
-        settings: Settings = request.app.state.settings
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
-        sources = search_similar_chunks(
-            pool=request.app.state.pool,
-            query_embedding=query_vec,
-            top_k=payload.top_k,
-            speaker_name=payload.speaker_name,
-            episode_id=payload.episode_id,
-            min_similarity=payload.min_similarity,
-        )
+        try:
+            _enforce_rate_limit(request, "rag", x_admin_key)
+            settings: Settings = request.app.state.settings
+            query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+            sources = search_similar_chunks(
+                pool=request.app.state.pool,
+                query_embedding=query_vec,
+                top_k=payload.top_k,
+                speaker_name=payload.speaker_name,
+                episode_id=payload.episode_id,
+                min_similarity=payload.min_similarity,
+            )
+        except HTTPException as exc:
+            _safe_record_query(request, "rag", payload, 0, started, exc.status_code, str(exc.detail))
+            raise
+        except Exception as exc:
+            _safe_record_query(request, "rag", payload, 0, started, 500, str(exc))
+            raise
 
         def _sse(event: str, data: dict) -> str:
             return f"event: {event}\ndata: {json.dumps(data)}\n\n"
@@ -193,10 +362,19 @@ def create_app() -> FastAPI:
                     query=payload.query,
                     sources=sources,
                     model=settings.chat_model,
+                    max_tokens=settings.max_answer_tokens,
                 ):
                     yield _sse("token", {"token": token})
+                _safe_record_query(request, "rag", payload, len(sources), started, 200)
                 yield _sse("done", {"done": True})
             except Exception as exc:
+                _log_json(
+                    "ERROR",
+                    "sse_stream_error",
+                    error=str(exc),
+                    traceback=traceback.format_exc(),
+                )
+                _safe_record_query(request, "rag", payload, len(sources), started, 500, str(exc))
                 yield _sse("error", {"detail": str(exc)})
 
         return StreamingResponse(
@@ -320,6 +498,20 @@ def create_app() -> FastAPI:
             )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.get(
+        "/admin/analytics",
+        response_model=AnalyticsResponse,
+        tags=["admin"],
+    )
+    def admin_analytics(
+        request: Request,
+        days: int = 7,
+        x_admin_key: Optional[str] = Header(default=None),
+    ) -> AnalyticsResponse:
+        _require_admin(request, x_admin_key)
+        clamped_days = max(1, min(days, 90))
+        return get_query_analytics(request.app.state.pool, days=clamped_days)
 
     return app
 
