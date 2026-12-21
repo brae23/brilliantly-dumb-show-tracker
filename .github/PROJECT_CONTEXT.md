@@ -2,20 +2,20 @@
 
 ## 1. High-Level Overview
 * **Goal:** Automated RAG pipeline for podcast archives (YouTube audio -> WhisperX -> pgvector -> LLM search).
-* **Architecture:** Monorepo with static Astro frontend, FastAPI Query API, Fargate ingestion, and Terraform IaC.
-* **Current Execution Mode:** Local development mode (running scripts via Python/`uv` directly; Docker not yet configured).
+* **Architecture:** Monorepo with static Astro SSG frontend (S3 + CloudFront), serverless FastAPI Query API (AWS Lambda Container + Function URL `RESPONSE_STREAM`), Neon PostgreSQL (`pgvector`), local RTX 4060 / optional AWS Batch GPU Spot ingestion, and Terraform IaC.
+* **Current Execution Mode:** Local development verified end-to-end; Docker (`services/query_api/Dockerfile`) and Terraform IaC (`infrastructure/`) authored and ready for first AWS deployment.
 
 ## 2. Tech Stack & Monorepo Structure
 * **Monorepo Layout:**
   * `services/ingestion/`: WhisperX ASR, Pyannote diarization, semantic chunking scripts.
-  * `services/query_api/`: FastAPI service handling vector similarity queries and LLM prompt generation.
-  * `apps/web/`: Astro static frontend (SSG) hosted on AWS S3 + CloudFront.
-  * `infrastructure/`: Terraform IaC for provisioning RDS PostgreSQL (pgvector), ECS Fargate, S3, CloudFront, Lambda, and IAM.
+  * `services/query_api/`: FastAPI service handling vector similarity queries, SSE streaming RAG answers, and speaker correction review APIs (deployed as an AWS Lambda Container Image via AWS Lambda Web Adapter).
+  * `apps/web/`: Astro static frontend (SSG) hosted on private AWS S3 + CloudFront (OAC), calling `/api/*` on the same HTTPS origin.
+  * `infrastructure/`: Terraform IaC for provisioning ECR, AWS Lambda (`RESPONSE_STREAM` Function URL), private S3, CloudFront (+ Functions for `/admin` rewrite & `/api` prefix stripping), CloudWatch Logs, and IAM.
 * **Environment & Package Management:** Python 3.11+, managed strictly via `uv` (`uv run`, `pyproject.toml`).
 * **Models & APIs:**
   * ASR/Diarization: WhisperX (`large-v2`, CUDA `float16` on local RTX 4060 via `torch==2.5.1+cu121`, `ctranslate2==4.9.2` cuDNN 9) + Pyannote (`pyannote-audio==3.3.2`).
   * Embeddings: OpenAI `text-embedding-3-small` (1536-dim).
-  * LLM Inference: OpenAI `gpt-4o-mini` (RAG generation & speaker identity resolution).
+  * LLM Inference: OpenAI `gpt-4o-mini` (RAG generation / SSE streaming) & `gpt-4o` (async speaker identity resolution).
   * Database: Neon PostgreSQL + `pgvector` extension (HNSW index post-load).
 
 ## 3. Data & Schema Standards
@@ -24,15 +24,18 @@
   * Verified across 3 Golden Sample episodes (~4.2h, 4,944 segments): **79.0% Semantic Split Ratio**, **192.2 avg tokens/chunk** (~314 chunks total).
 * **Database Schema Layout:**
   * `episodes`: `episode_id` (YouTube ID PK), `title`, `youtube_url`, `duration_seconds`, `published_at`, `ingested_at`.
-  * `chunks`: `id`, `episode_id` (FK), `chunk_index`, `text_content` (pure spoken dialogue, NO speaker tags), `embedding` (`vector(1536)`), `speaker_name` (relational `VARCHAR`), `start_time`, `end_time`, `youtube_timestamp_url`, `split_reason`, `token_count`.
+  * `chunks`: `id`, `episode_id` (FK), `chunk_index`, `text_content` (pure spoken dialogue, NO speaker tags), `embedding` (`vector(1536)`), `speaker_name` (dominant speaker by word count, relational `VARCHAR`), `start_time`, `end_time`, `youtube_timestamp_url`, `split_reason`, `token_count`.
+  * `speaker_corrections`: `id`, `chunk_id` (FK), `current_speaker`, `suggested_speaker`, `reason`, `reporter_hash`, `status` (`pending`/`approved`/`rejected`), `created_at`, `reviewed_at`.
 
 ## 4. Key Architectural Decisions (DO NOT OVERRIDE)
 1. **Decoupled Relational Metadata:** Spoken dialogue is embedded without speaker prefixes. Speaker names are stored in separate relational columns to allow async SQL updates without re-embedding text vectors.
 2. **2-Stage Backfill Strategy:** Test parameters and run sweeps on local raw JSONs (*Sample & Lock*) prior to running the full production archive backfill.
-3. **Frontend Architecture:** Astro (Static Site Generation / SSG) deployed to S3/CloudFront. Zero egress/bandwidth costs under expected volume (< 150k monthly requests).
+3. **Frontend Architecture:** Astro (Static Site Generation / SSG) deployed to private S3 + CloudFront (OAC). Zero egress/bandwidth costs under expected volume (< 150k monthly requests).
+4. **Serverless Query API (AWS Lambda over ECS Fargate):** `services/query_api/` runs as an AWS Lambda Container Image with AWS Lambda Web Adapter and a `RESPONSE_STREAM` Function URL proxied behind CloudFront `/api/*` (~$0–$2/mo vs ~$26–$30/mo for ALB + Fargate, with native SSE streaming and zero mixed-content/CORS issues).
+5. **GPU Ingestion Strategy:** Standard ECS Fargate lacks GPUs; run Stage 2 backfill either locally on the RTX 4060 ($0 compute, residential IP avoids YouTube bot blocks) or via AWS Batch GPU Spot (`g4dn.xlarge`/`g5.xlarge`) reading staged audio from S3.
 
 ## 5. Current State & Active Focus
-* **Status:** Local dev mode (no Docker setup yet). Python env managed with `uv` on Windows + RTX 4060 CUDA (`cu121`).
+* **Status:** Local end-to-end stack verified; Docker + Serverless AWS Terraform IaC authored locally (uncommitted, pending `terraform init` / `docker build` validation).
 * **Completed:**
   * Local RTX 4060 GPU WhisperX + Pyannote transcription/alignment/diarization pipeline (`uv run ingestion`).
   * Generated 3 Golden Sample JSONs in `data/samples/` (`9J3Ro9_JmWc`, `JOGp33CG9Sc`, `_1w58cGEWXE`).
@@ -43,4 +46,5 @@
   * Built `apps/web/` (Astro SSG Minimalist Studio frontend with Light/Dark mode, SSE streaming answers, clickable citations, filtered resolved speakers, and YouTube episode titles).
   * Backfilled YouTube episode titles into Neon via oEmbed (`load-db --backfill-titles`).
   * Updated `HybridSemanticChunker` to assign `speaker_name` by dominant speaker (most spoken words), and added Option 2A community speaker corrections (`speaker_corrections` table, `POST /chunks/{id}/suggest-speaker`, admin-gated `/admin/corrections` review endpoints, inline `"Wrong speaker?"` popover, and `/admin` review queue page).
-* **Active Focus:** Stage 2 production archive backfill across the full YouTube podcast catalog, followed by Docker containerization and `infrastructure/` Terraform IaC (AWS S3 + CloudFront for Astro SSG, Fargate/API deployment).
+  * Authored `services/query_api/Dockerfile` (multi-stage `uv` + AWS Lambda Web Adapter) and `infrastructure/` Terraform IaC (ECR + AWS Lambda `RESPONSE_STREAM` Function URL + private S3 + CloudFront `/api/*` proxy).
+* **Active Focus:** Validating Docker build & Terraform deployment to AWS (install Terraform + start Docker Desktop), followed by Stage 2 production archive backfill across the full YouTube podcast catalog.

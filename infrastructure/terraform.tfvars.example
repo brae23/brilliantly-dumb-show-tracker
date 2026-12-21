@@ -1,0 +1,13 @@
+project_name        = "bds-rag"
+environment         = "prod"
+aws_region          = "us-east-2"
+query_api_image_tag = "latest"
+query_api_memory    = 512
+query_api_timeout   = 60
+
+# Fill these in your local gitignored terraform.tfvars (never commit!)
+database_url   = "postgresql://user:pass@ep-xxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require"
+openai_api_key = "sk-..."
+admin_api_key  = "choose-a-strong-admin-secret"
+
+extra_cors_origins = ["http://localhost:4321"]
