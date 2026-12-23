@@ -1,4 +1,4 @@
-"""Resolve Pyannote SPEAKER_XX labels to canonical speaker names via gpt-4o-mini
+"""Resolve Pyannote SPEAKER_XX labels to canonical speaker names via gpt-4o
 and update Neon PostgreSQL asynchronously without re-embedding vectors.
 
 Usage:
@@ -11,15 +11,28 @@ import argparse
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import psycopg
 from openai import OpenAI
+from pydantic import BaseModel, Field, ValidationError
 
 from ingestion.db_loader import DEFAULT_SAMPLES_DIR, REPO_ROOT, _load_env_file
 
 DEFAULT_MODEL = "gpt-4o"
 CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
+_SAFE_SPEAKER_NAME = re.compile(r"^[A-Za-z0-9 .'\-]{1,128}$")
+
+
+class SpeakerMappingEntry(BaseModel):
+    name: str = Field(default="UNKNOWN", max_length=128)
+    confidence: Literal["low", "medium", "high"] = "low"
+    evidence: str = Field(default="", max_length=500)
+
+
+class SpeakerResolutionPayload(BaseModel):
+    mappings: Dict[str, SpeakerMappingEntry] = Field(default_factory=dict)
 
 CANONICAL_CAST = [
     "Bob (Bob Berger / Bobby — main host who opens the show 'Ladies and gentlemen, boys and girls, welcome back to The Brilliantly Dumb Show' and reads sponsor spots like PrizePicks)",
@@ -198,8 +211,22 @@ def resolve_episode_speakers(
         ],
     )
     raw = response.choices[0].message.content or "{}"
-    parsed = json.loads(raw)
-    return parsed.get("mappings", {})
+    try:
+        validated = SpeakerResolutionPayload.model_validate_json(raw)
+    except ValidationError:
+        return {}
+
+    cleaned: Dict[str, Dict[str, str]] = {}
+    for spk, entry in validated.mappings.items():
+        name = entry.name.strip()
+        if not _SAFE_SPEAKER_NAME.match(name):
+            name = "UNKNOWN"
+        cleaned[spk] = {
+            "name": name,
+            "confidence": entry.confidence,
+            "evidence": entry.evidence.strip(),
+        }
+    return cleaned
 
 
 def apply_speaker_updates(
@@ -225,7 +252,7 @@ def apply_speaker_updates(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Resolve SPEAKER_XX labels via gpt-4o-mini and update Neon chunks via SQL."
+        description="Resolve SPEAKER_XX labels via gpt-4o and update Neon chunks via SQL."
     )
     parser.add_argument(
         "--samples-dir",
@@ -238,12 +265,6 @@ def main() -> None:
         type=str,
         default=None,
         help="Optional single episode_id to resolve (default: all unresolved episodes in Neon)",
-    )
-    parser.add_argument(
-        "--database-url",
-        type=str,
-        default=None,
-        help="PostgreSQL connection string (defaults to DATABASE_URL env var or .env.local)",
     )
     parser.add_argument(
         "--model",
@@ -265,10 +286,10 @@ def main() -> None:
     args = parser.parse_args()
 
     _load_env_file(REPO_ROOT / ".env.local")
-    database_url = args.database_url or os.getenv("DATABASE_URL")
+    database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise ValueError(
-            "PostgreSQL connection string is required. Pass --database-url or set DATABASE_URL."
+            "PostgreSQL connection string is required. Set DATABASE_URL in environment or .env.local."
         )
 
     openai_client = OpenAI()

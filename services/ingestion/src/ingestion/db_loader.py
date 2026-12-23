@@ -256,12 +256,6 @@ def main() -> None:
         help=f"Directory containing raw WhisperX transcript JSONs (default: {DEFAULT_SAMPLES_DIR})",
     )
     parser.add_argument(
-        "--database-url",
-        type=str,
-        default=None,
-        help="PostgreSQL connection string (defaults to DATABASE_URL env var)",
-    )
-    parser.add_argument(
         "--init-schema",
         action="store_true",
         help="Run 001_init_pgvector_schema.sql before loading chunks",
@@ -285,10 +279,10 @@ def main() -> None:
 
     _load_env_file(REPO_ROOT / ".env.local")
 
-    database_url: Optional[str] = args.database_url or os.getenv("DATABASE_URL")
+    database_url: Optional[str] = os.getenv("DATABASE_URL")
     if not database_url:
         raise ValueError(
-            "PostgreSQL connection string is required. Pass --database-url or set DATABASE_URL."
+            "PostgreSQL connection string is required. Set DATABASE_URL in environment or .env.local."
         )
 
     if args.backfill_titles:
