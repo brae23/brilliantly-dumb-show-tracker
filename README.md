@@ -21,8 +21,8 @@ This project solves those problems by turning raw YouTube podcast audio into a *
 * **Grounded AI Answers (SSE Streaming):** Ask questions in plain English (*"Who did Mikey V pick to win the Masters?"*, *"What did Bob say about Sugar Sean?"*) and watch `gpt-4o-mini` stream answers token-by-token with inline `[1]`, `[2]` citations grounded strictly in retrieved transcript excerpts.
 * **Raw Clip Discovery:** Switch to **Raw Clips** mode for direct `pgvector` semantic similarity search without LLM synthesis.
 * **Speaker & Episode Filtering:** Filter searches by resolved host/guest name (e.g., *Bob*, *Mikey V*, *Joey Coldcuts*, *Jet*, *Ticket*) or a specific episode, with clickable YouTube timestamp links (`?t=...s`) on every clip.
-* **Community Speaker Corrections & Admin Dashboard (`/admin`):** Listeners can flag misattributed clips inline via `"Wrong speaker?"`. Admins authenticate with `X-Admin-Key` to approve/reject corrections (updating Neon in place without re-embedding) and monitor daily query volume, unique searchers, latency, and error logs.
-* **Serverless Rate Limiting & Circuit Breakers:** Postgres-backed sliding-window rate limits per client and a global daily RAG circuit breaker protect OpenAI API spend across stateless Lambda invocations.
+* **Community Speaker Corrections & Admin Dashboard (`/admin`):** Listeners can flag misattributed clips inline via `"Wrong speaker?"`. Admins authenticate with an in-memory `X-Admin-Key` (never persisted to `sessionStorage`) to approve/reject corrections atomically (`409 Conflict` on replay, updating Neon in place without re-embedding) and monitor daily query volume, unique searchers, latency, and error logs.
+* **Defense-in-Depth Rate Limiting & Origin Hardening:** Atomic Postgres fixed-window counters (`rate_limit_windows`) with per-client HMAC-SHA256 IP hashing from `CloudFront-Viewer-Address`, global daily circuit breakers for both RAG and raw search, admin brute-force lockout, CloudFront `X-Origin-Verify` header validation, and AWS SSM Parameter Store `SecureString` secrets.
 
 ---
 
@@ -41,10 +41,11 @@ flowchart LR
     end
 
     subgraph Serving ["Serverless Production Stack (AWS + Terraform)"]
-        USER["User Browser"] --> CF["AWS CloudFront (HTTPS)"]
+        USER["User Browser"] --> CF["AWS CloudFront (HTTPS + CSP/HSTS)"]
         CF -->|"/* (OAC)"| S3["Private S3 (Astro SSG)"]
-        CF -->|"/api/* (strip /api)"| LAMBDA["AWS Lambda Container + Web Adapter (FastAPI SSE)"]
-        LAMBDA <-->|"pgvector Cosine Search + Logs/Rate Limits"| DB
+        CF -->|"/api/* (strip /api + X-Origin-Verify)"| LAMBDA["AWS Lambda Container + Web Adapter (FastAPI SSE)"]
+        SSM["AWS SSM Parameter Store (SecureString)"] -.->|"Cold-start secrets"| LAMBDA
+        LAMBDA <-->|"pgvector Cosine Search + Atomic Rate Limits/Logs"| DB
         LAMBDA <-->|"Embeddings + gpt-4o-mini Stream"| OAI["OpenAI API"]
     end
 ```
@@ -57,8 +58,8 @@ flowchart LR
    Raw WhisperX transcripts are staged locally as JSON before chunking, decoupling GPU transcription from chunking experiments. `HybridSemanticChunker` computes sliding-window (`window_size=2`) `text-embedding-3-small` cosine distances between adjacent utterances and splits at the 95th-percentile semantic shift (`breakpoint_percentile=95.0`) with a hard `max_tokens=400` guardrail, assigning `speaker_name` by dominant word count.
 3. **Pausable, Resumable Local GPU Backfill**
    Running WhisperX + Pyannote locally on a CUDA GPU (e.g., RTX 4060) costs $0 in cloud compute and avoids datacenter YouTube bot blocks. The `uv run backfill` orchestrator maintains a channel manifest (`data/backfill_manifest.json`) and per-episode checkpoint state (`data/backfill_state.json`), supports graceful `Ctrl+C` pausing, thermal cooldowns, and auto-deletes downloaded MP3s once transcribed.
-4. **Serverless FastAPI with Native SSE Streaming**
-   Instead of running an always-on ALB + ECS Fargate service (~$26–$30/mo), `services/query_api/` is packaged as an AWS Lambda Container Image with the **AWS Lambda Web Adapter** and a `RESPONSE_STREAM` Function URL. CloudFront proxies `/api/*` to Lambda (stripping the `/api` prefix), serving both the static Astro site and streaming API from one HTTPS origin with no CORS or mixed-content issues.
+4. **Hardened Serverless FastAPI with Native SSE Streaming**
+   Instead of running an always-on ALB + ECS Fargate service (~$26–$30/mo), `services/query_api/` is packaged as an AWS Lambda Container Image with the **AWS Lambda Web Adapter**, a `RESPONSE_STREAM` Function URL, and a `reserved_concurrent_executions = 10` cap. CloudFront proxies `/api/*` to Lambda (stripping `/api` and injecting `X-Origin-Verify`), enforces HSTS/CSP/`nosniff`/`X-Frame-Options: DENY` headers, and serves the static Astro site and streaming API from one HTTPS origin. Runtime secrets are fetched from AWS SSM Parameter Store (`SecureString`) on cold start rather than stored in Terraform state.
 
 ---
 
@@ -70,8 +71,9 @@ SQL migrations live in [`services/ingestion/sql/`](services/ingestion/sql/):
 | :--- | :--- |
 | `episodes` | Episode catalog keyed by YouTube `episode_id`, storing title (via YouTube oEmbed), URL, duration, and timestamps. |
 | `chunks` | Semantically chunked transcript segments with `vector(1536)` embeddings, HNSW cosine index (`m=16, ef_construction=64`), dominant `speaker_name`, start/end times, `youtube_timestamp_url`, `split_reason`, and `token_count`. |
-| `speaker_corrections` | Community-submitted `"Wrong speaker?"` queue (`pending` / `approved` / `rejected`) with reporter hash and review timestamps. |
-| `api_rate_limits` | Serverless-safe sliding-window rate limiting per client hash (`rag` and `search` buckets) plus global daily RAG cap. |
+| `speaker_corrections` | Community-submitted `"Wrong speaker?"` queue (`pending` / `approved` / `rejected`) with HMAC-hashed reporter ID, atomic `pending`-only review transitions, and a partial unique index preventing duplicate pending flags per chunk/reporter. |
+| `rate_limit_windows` | Atomic fixed-window counter table (`INSERT ... ON CONFLICT DO UPDATE`) enforcing per-client limits (`rag`, `search`, `suggest_speaker`, `admin_auth` brute-force lockout) and global daily circuit breakers (`rag`, `search`). |
+| `api_rate_limits` | Legacy sliding-window rate-limit table retained for backwards compatibility (superseded by `rate_limit_windows` in `006_security_hardening.sql`). |
 | `query_logs` | Per-request analytics tracking query text, mode, active filters, result count, latency (`ms`), HTTP status, and errors. |
 
 ---
@@ -82,13 +84,19 @@ SQL migrations live in [`services/ingestion/sql/`](services/ingestion/sql/):
 .
 ├── apps/
 │   └── web/                    # Astro static frontend (SSG): archive search UI + /admin dashboard
+│       └── src/
+│           ├── lib/            # Shared TypeScript modules (types, sanitize/safeYoutubeUrl, format, theme)
+│           └── pages/          # index.astro (search/RAG) and admin.astro (review queue & analytics)
+├── docs/
+│   └── releases/               # Release notes and operational migration guides
 ├── services/
 │   ├── ingestion/              # Python (uv) GPU transcription, diarization, chunking, DB loader & backfill CLIs
-│   │   ├── sql/                # Neon PostgreSQL + pgvector DDL & HNSW index migrations
+│   │   ├── sql/                # Neon PostgreSQL + pgvector DDL, HNSW index, and security migrations (001–006)
 │   │   └── src/ingestion/      # downloader, transcriber, chunker, db_loader, speaker_resolver, backfill
 │   └── query_api/              # FastAPI RAG & admin API + multi-stage AWS Lambda Web Adapter Dockerfile
-│       └── src/query_api/      # main, rag, db, schemas, config
-├── infrastructure/             # Terraform IaC (ECR, Lambda Function URL, S3, CloudFront + Functions, IAM)
+│       ├── src/query_api/      # main, config, dependencies, exceptions, logging_utils, rag, schemas, routers/, repositories/
+│       └── tests/              # pytest security & API test suite
+├── infrastructure/             # Terraform IaC (ECR, Lambda Function URL, SSM IAM, S3, CloudFront + CSP/HSTS)
 ├── data/
 │   ├── samples/                # Golden Sample raw WhisperX JSONs used for chunker calibration
 │   └── sweep_results*.json     # HybridSemanticChunker parameter sweep benchmarks
@@ -126,11 +134,14 @@ OPENAI_API_KEY="sk-..."
 ADMIN_API_KEY="your-admin-secret"
 ```
 
-### 1. Run the Query API
+### 1. Run the Query API (and Tests)
 ```powershell
 cd services/query_api
 uv run query-api
-# Serves FastAPI on http://127.0.0.1:8000 (interactive docs at /docs)
+# Serves FastAPI on http://127.0.0.1:8000 (set UVICORN_RELOAD=true for auto-reload; /docs enabled in dev)
+
+# Run the security & API unit test suite
+uv run pytest -v
 ```
 
 ### 2. Run the Astro Frontend
@@ -160,9 +171,12 @@ uv run backfill --max-episodes 5 --batch-size 8 --cooldown-seconds 30
 
 ---
 
-## AWS Deployment
+## AWS Deployment & Releases
 
-Production deployment (ECR, Lambda `RESPONSE_STREAM` Function URL, private S3, and CloudFront `/api/*` routing) is managed via Terraform in [`infrastructure/`](infrastructure/). See [`infrastructure/README.md`](infrastructure/README.md) for the step-by-step deployment guide.
+Production deployment (SSM Parameter Store secrets, ECR, Lambda `RESPONSE_STREAM` Function URL, private S3, and CloudFront `/api/*` routing with security headers) is managed via Terraform in [`infrastructure/`](infrastructure/). See [`infrastructure/README.md`](infrastructure/README.md) for the step-by-step deployment guide.
+
+Recent release notes:
+* [2026-12-23 — Security Hardening & Clean Architecture Refactor](docs/releases/2026-12-23-security-hardening-and-architecture.md)
 
 ---
 
