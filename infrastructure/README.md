@@ -1,10 +1,9 @@
-# AWS Deployment Guide (Serverless Lambda + SSM + S3 + CloudFront)
+# Production Deployment Guide (Cloudflare Pages + AWS Lambda + SSM)
 
-Provisions a hardened, near-zero-cost (~$0–$2/mo under <150k req/mo) production stack:
-- **Frontend:** Private S3 bucket + CloudFront Distribution (OAC) serving `apps/web/dist/` over HTTPS, with security headers (HSTS, CSP, `nosniff`, `X-Frame-Options: DENY`) and `/admin` → `/admin/index.html` rewrite.
-- **Backend:** ECR Container Image + **AWS Lambda** (`512 MB`, `reserved_concurrent_executions = 10`, AWS Lambda Web Adapter) + **Function URL (`RESPONSE_STREAM`)** running `services/query_api/` with native SSE token streaming.
-- **Origin Protection:** CloudFront injects `X-Origin-Verify` and `CloudFront-Viewer-Address`; Lambda rejects direct Function URL bypasses (`403`) and derives rate-limit hashes via HMAC-SHA256 from `CloudFront-Viewer-Address`.
-- **Zero-Cost Secrets:** All runtime secrets (`database-url`, `openai-api-key`, `admin-api-key`, `origin-verify-secret`, `ip-hash-secret`) are stored in **AWS SSM Parameter Store `SecureString`** (Standard tier = \$0/mo) and loaded once on Lambda cold start — never stored in Terraform state.
+Provisions a hardened, near-zero-cost (~\$0–\$1/mo) production stack:
+- **Frontend & Edge Proxy (Cloudflare Pages — \$0/mo):** Hosts `apps/web` (Astro SSG) with automatic Git deploys, unlimited static bandwidth, custom domain TLS, security headers (`apps/web/public/_headers`), and a Pages Function (`apps/web/functions/api/[[path]].ts`) that streams `/api/*` straight to AWS Lambda while injecting `X-Origin-Verify` and forwarding `CF-Connecting-IP`.
+- **Backend (AWS Lambda + ECR — ~\$0–\$1/mo):** ECR Container Image + **AWS Lambda** (`512 MB`, `reserved_concurrent_executions = 10`, AWS Lambda Web Adapter) + **Function URL (`RESPONSE_STREAM`)** running `services/query_api/` with native SSE token streaming.
+- **Zero-Cost Secrets (AWS SSM Parameter Store — \$0/mo):** All 5 runtime secrets (`database-url`, `openai-api-key`, `admin-api-key`, `origin-verify-secret`, `ip-hash-secret`) live in SSM `SecureString` and are loaded once on Lambda cold start — **zero secrets in Terraform state or `terraform.tfvars`**.
 
 ---
 
@@ -12,10 +11,13 @@ Provisions a hardened, near-zero-cost (~$0–$2/mo under <150k req/mo) productio
 1. AWS CLI configured (`aws configure` or SSO profile).
 2. Docker Desktop running.
 3. Terraform >= 1.6 (`winget install Hashicorp.Terraform`).
+4. Cloudflare account with your domain.
 
 ---
 
-## 1. Store Runtime Secrets in AWS SSM Parameter Store (\$0/mo)
+## Part 1: Deploy Backend on AWS (SSM + ECR + Lambda)
+
+### 1. Store Runtime Secrets in AWS SSM Parameter Store (\$0/mo)
 Generate two random secrets for `origin-verify-secret` and `ip-hash-secret`, then store all 5 parameters under `/bds-rag/prod/`:
 
 ```powershell
@@ -23,29 +25,26 @@ $REGION = "us-east-2"
 $ORIGIN_SECRET = [Convert]::ToHexString((1..32 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])
 $IP_PEPPER     = [Convert]::ToHexString((1..32 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])
 
+# Print $ORIGIN_SECRET so you can paste it into Cloudflare Pages Secrets in Part 2
+Write-Host "Save ORIGIN_VERIFY_SECRET for Cloudflare Pages:" $ORIGIN_SECRET
+
 aws ssm put-parameter --region $REGION --name "/bds-rag/prod/database-url"         --type SecureString --overwrite --value "postgresql://..."
 aws ssm put-parameter --region $REGION --name "/bds-rag/prod/openai-api-key"       --type SecureString --overwrite --value "sk-..."
 aws ssm put-parameter --region $REGION --name "/bds-rag/prod/admin-api-key"        --type SecureString --overwrite --value "your-strong-admin-secret"
 aws ssm put-parameter --region $REGION --name "/bds-rag/prod/origin-verify-secret" --type SecureString --overwrite --value $ORIGIN_SECRET
 aws ssm put-parameter --region $REGION --name "/bds-rag/prod/ip-hash-secret"       --type SecureString --overwrite --value $IP_PEPPER
 ```
-Copy `$ORIGIN_SECRET` into `origin_verify_secret` in your local `infrastructure/terraform.tfvars` (gitignored).
 
----
-
-## 2. Create ECR Repository First
+### 2. Create ECR Repository First
 ```powershell
 cd infrastructure
 Copy-Item terraform.tfvars.example terraform.tfvars
-# Set origin_verify_secret in terraform.tfvars
 
 terraform init
 terraform apply -target=aws_ecr_repository.query_api -target=aws_ecr_lifecycle_policy.query_api
 ```
 
----
-
-## 3. Build & Push `services/query_api` Docker Image to ECR
+### 3. Build & Push `services/query_api` Docker Image to ECR
 ```powershell
 $ECR_URL = terraform -chdir=infrastructure output -raw ecr_repository_url
 $REGION  = "us-east-2"
@@ -55,29 +54,34 @@ docker build --provenance=false -t "${ECR_URL}:latest" services/query_api
 docker push "${ECR_URL}:latest"
 ```
 
----
-
-## 4. Provision Lambda + S3 + CloudFront
+### 4. Provision Lambda Function + Function URL
 ```powershell
 terraform -chdir=infrastructure apply
+terraform -chdir=infrastructure output -raw lambda_function_url
 ```
+Copy the `lambda_function_url` output (e.g. `https://<id>.lambda-url.us-east-2.on.aws/`) for Part 2.
 
 ---
 
-## 5. Build & Deploy `apps/web` to S3 + CloudFront
-```powershell
-$BUCKET  = terraform -chdir=infrastructure output -raw frontend_s3_bucket
-$DIST_ID = terraform -chdir=infrastructure output -raw cloudfront_distribution_id
+## Part 2: Deploy Frontend on Cloudflare Pages (\$0/mo)
 
-Set-Location apps/web
-$env:PUBLIC_API_URL = "/api"
-npm run build
+1. In the **Cloudflare Dashboard**, go to **Workers & Pages → Create → Pages → Connect to Git**.
+2. Select `brae23/brilliantly-dumb-show-tracker` (`main` branch).
+3. Configure **Build settings**:
+   - **Framework preset:** `Astro`
+   - **Root directory:** `apps/web`
+   - **Build command:** `npm run build`
+   - **Build output directory:** `dist`
+4. Add **Environment Variables & Secrets** (under **Settings → Variables and Secrets** for **Production**):
+   - `PUBLIC_API_URL` (Plaintext): `/api`
+   - `LAMBDA_API_URL` (Secret): the `lambda_function_url` from Step 4 (no trailing slash needed; handled automatically)
+   - `ORIGIN_VERIFY_SECRET` (Secret): the exact `$ORIGIN_SECRET` stored in SSM `/bds-rag/prod/origin-verify-secret`
+   - *(Optional)* `NODE_VERSION` (Plaintext): `20`
+5. Click **Save and Deploy**. Every future push to `main` automatically rebuilds and deploys `apps/web` + the `/api/*` proxy Function.
+6. Attach your custom domain under **Custom domains → Set up a custom domain** (Cloudflare automatically configures DNS + TLS).
 
-aws s3 sync dist/ "s3://${BUCKET}/" --delete
-aws cloudfront create-invalidation --distribution-id $DIST_ID --paths "/*"
-```
-
-Open the live HTTPS site printed by:
-```powershell
-terraform -chdir=infrastructure output -raw cloudfront_url
-```
+### Recommended Free Edge WAF Rule (Cloudflare Dashboard)
+Under your domain → **Security → WAF → Rate limiting rules**, add one free rule:
+- **Match:** `URI Path` starts with `/api/`
+- **Rate:** e.g., `30 requests per 10 seconds` per IP
+- **Action:** `Block` (drops floods at the Cloudflare edge before invoking AWS Lambda).

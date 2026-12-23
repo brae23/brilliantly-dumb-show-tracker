@@ -18,11 +18,15 @@ from query_api.repositories.rate_limit_repo import (
 )
 
 
-def extract_client_ip(request: Request, behind_cloudfront: bool) -> str:
+def extract_client_ip(request: Request, behind_trusted_proxy: bool) -> str:
     """Derive a non-spoofable client IP.
-    When behind CloudFront (verified by X-Origin-Verify), trust CloudFront-Viewer-Address.
-    Otherwise fall back to request.client.host so X-Forwarded-For cannot be spoofed."""
-    if behind_cloudfront:
+    When behind a verified edge proxy (Cloudflare Pages / CloudFront, enforced via
+    X-Origin-Verify), trust CF-Connecting-IP or CloudFront-Viewer-Address.
+    Otherwise fall back to request.client.host so client-supplied headers cannot be spoofed."""
+    if behind_trusted_proxy:
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip
         cf_addr = request.headers.get("cloudfront-viewer-address", "").strip()
         if cf_addr:
             if cf_addr.startswith("["):
@@ -55,7 +59,7 @@ def get_client_hash(
 ) -> str:
     client_ip = extract_client_ip(
         request,
-        behind_cloudfront=bool(settings.origin_verify_secret),
+        behind_trusted_proxy=bool(settings.origin_verify_secret),
     )
     return hmac.new(
         settings.ip_hash_secret.encode("utf-8"),

@@ -1,3 +1,5 @@
+data "aws_caller_identity" "current" {}
+
 locals {
   ssm_param_prefix = "/${var.project_name}/${var.environment}"
 }

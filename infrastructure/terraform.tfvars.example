@@ -6,9 +6,6 @@ query_api_memory               = 512
 query_api_timeout              = 60
 query_api_reserved_concurrency = 10
 
-# Shared secret injected by CloudFront as X-Origin-Verify (store the same value in SSM at /bds-rag/prod/origin-verify-secret)
-origin_verify_secret = "replace-with-32-byte-random-hex"
-
 # Rate limits & token caps
 max_answer_tokens         = 350
 rag_rate_limit_hourly     = 10
@@ -17,5 +14,5 @@ rag_global_daily_limit    = 1000
 search_rate_limit_hourly  = 60
 search_global_daily_limit = 5000
 
-# Keep empty in prod (CloudFront serves /api/* same-origin)
+# Keep empty in prod (Cloudflare Pages Function proxies /api/* same-origin)
 extra_cors_origins = []

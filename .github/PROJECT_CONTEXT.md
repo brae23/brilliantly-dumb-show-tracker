@@ -2,15 +2,15 @@
 
 ## 1. High-Level Overview
 * **Goal:** Automated RAG pipeline for podcast archives (YouTube audio -> WhisperX -> pgvector -> LLM search).
-* **Architecture:** Monorepo with static Astro SSG frontend (S3 + CloudFront), serverless FastAPI Query API (AWS Lambda Container + Function URL `RESPONSE_STREAM`), Neon PostgreSQL (`pgvector`), local RTX 4060 / optional AWS Batch GPU Spot ingestion, and Terraform IaC.
+* **Architecture:** Monorepo with static Astro SSG frontend + `/api/*` edge proxy (Cloudflare Pages), serverless FastAPI Query API (AWS Lambda Container + Function URL `RESPONSE_STREAM`), Neon PostgreSQL (`pgvector`), local RTX 4060 / optional AWS Batch GPU Spot ingestion, and Terraform IaC.
 * **Current Execution Mode:** Local development verified end-to-end; Docker (`services/query_api/Dockerfile`) and Terraform IaC (`infrastructure/`) authored and ready for first AWS deployment.
 
 ## 2. Tech Stack & Monorepo Structure
 * **Monorepo Layout:**
   * `services/ingestion/`: WhisperX ASR, Pyannote diarization, semantic chunking scripts.
   * `services/query_api/`: FastAPI service handling vector similarity queries, SSE streaming RAG answers, and speaker correction review APIs (deployed as an AWS Lambda Container Image via AWS Lambda Web Adapter).
-  * `apps/web/`: Astro static frontend (SSG) hosted on private AWS S3 + CloudFront (OAC), calling `/api/*` on the same HTTPS origin.
-  * `infrastructure/`: Terraform IaC for provisioning ECR, AWS Lambda (`RESPONSE_STREAM` Function URL), private S3, CloudFront (+ Functions for `/admin` rewrite & `/api` prefix stripping), CloudWatch Logs, and IAM.
+  * `apps/web/`: Astro static frontend (SSG) hosted on Cloudflare Pages (`$0/mo`), with `functions/api/[[path]].ts` streaming `/api/*` to AWS Lambda (`X-Origin-Verify` + `CF-Connecting-IP`) and `public/_headers` enforcing CSP/HSTS.
+  * `infrastructure/`: Terraform IaC for provisioning ECR, AWS Lambda (`RESPONSE_STREAM` Function URL), SSM Parameter Store IAM read permissions, and CloudWatch Logs.
 * **Environment & Package Management:** Python 3.11+, managed strictly via `uv` (`uv run`, `pyproject.toml`).
 * **Models & APIs:**
   * ASR/Diarization: WhisperX (`large-v2`, CUDA `float16` on local RTX 4060 via `torch==2.5.1+cu121`, `ctranslate2==4.9.2` cuDNN 9) + Pyannote (`pyannote-audio==3.3.2`).
@@ -30,8 +30,8 @@
 ## 4. Key Architectural Decisions (DO NOT OVERRIDE)
 1. **Decoupled Relational Metadata:** Spoken dialogue is embedded without speaker prefixes. Speaker names are stored in separate relational columns to allow async SQL updates without re-embedding text vectors.
 2. **2-Stage Backfill Strategy:** Test parameters and run sweeps on local raw JSONs (*Sample & Lock*) prior to running the full production archive backfill.
-3. **Frontend Architecture:** Astro (Static Site Generation / SSG) deployed to private S3 + CloudFront (OAC). Zero egress/bandwidth costs under expected volume (< 150k monthly requests).
-4. **Serverless Query API (AWS Lambda over ECS Fargate):** `services/query_api/` runs as an AWS Lambda Container Image with AWS Lambda Web Adapter and a `RESPONSE_STREAM` Function URL proxied behind CloudFront `/api/*` (~$0–$2/mo vs ~$26–$30/mo for ALB + Fargate, with native SSE streaming and zero mixed-content/CORS issues).
+3. **Frontend Architecture:** Astro (Static Site Generation / SSG) deployed on Cloudflare Pages ($0/mo, Git auto-deploys, unlimited static bandwidth, free edge WAF) with a Pages Function (`functions/api/[[path]].ts`) streaming `/api/*` to AWS Lambda.
+4. **Serverless Query API (AWS Lambda over ECS Fargate):** `services/query_api/` runs as an AWS Lambda Container Image with AWS Lambda Web Adapter and a `RESPONSE_STREAM` Function URL proxied behind Cloudflare Pages `/api/*` (~$0–$1/mo vs ~$26–$30/mo for ALB + Fargate, with native SSE streaming and zero mixed-content/CORS issues).
 5. **GPU Ingestion Strategy:** Standard ECS Fargate lacks GPUs; run Stage 2 backfill either locally on the RTX 4060 ($0 compute, residential IP avoids YouTube bot blocks) or via AWS Batch GPU Spot (`g4dn.xlarge`/`g5.xlarge`) reading staged audio from S3.
 
 ## 5. Current State & Active Focus
@@ -48,4 +48,4 @@
   * Updated `HybridSemanticChunker` to assign `speaker_name` by dominant speaker (most spoken words), and added Option 2A community speaker corrections (`speaker_corrections` table, `POST /chunks/{id}/suggest-speaker`, admin-gated `/admin/corrections` review endpoints, inline `"Wrong speaker?"` popover, and `/admin` review queue page).
   * Authored `services/query_api/Dockerfile` (multi-stage `uv` + AWS Lambda Web Adapter) and `infrastructure/` Terraform IaC (ECR + AWS Lambda `RESPONSE_STREAM` Function URL + private S3 + CloudFront `/api/*` proxy).
   * Completed 3-phase security hardening & clean-architecture refactor: atomic Postgres rate-limit windows (`006_security_hardening.sql`), CloudFront `X-Origin-Verify` + `CloudFront-Viewer-Address` HMAC-SHA256 IP hashing, AWS SSM Parameter Store `SecureString` secrets (\$0/mo), CloudFront CSP/HSTS headers, `safeYoutubeUrl()` + in-memory admin key, modular `query_api` (`routers/`, `repositories/`, `dependencies.py`, `exceptions.py`) with `pytest` suite, and ingestion path/Pydantic validation.
-* **Active Focus:** Completing Stage 2 archive backfill on RTX 4060 (resumable `uv run backfill --retry-failed`), then deploying live to AWS (SSM secrets → ECR push → `terraform apply` → S3/CloudFront sync).
+* **Active Focus:** Completing Stage 2 archive backfill on RTX 4060 (resumable `uv run backfill --retry-failed`), then deploying live (AWS SSM secrets → ECR push → `terraform apply` → connect Cloudflare Pages to GitHub + custom domain).

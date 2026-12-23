@@ -22,7 +22,7 @@ This project solves those problems by turning raw YouTube podcast audio into a *
 * **Raw Clip Discovery:** Switch to **Raw Clips** mode for direct `pgvector` semantic similarity search without LLM synthesis.
 * **Speaker & Episode Filtering:** Filter searches by resolved host/guest name (e.g., *Bob*, *Mikey V*, *Joey Coldcuts*, *Jet*, *Ticket*) or a specific episode, with clickable YouTube timestamp links (`?t=...s`) on every clip.
 * **Community Speaker Corrections & Admin Dashboard (`/admin`):** Listeners can flag misattributed clips inline via `"Wrong speaker?"`. Admins authenticate with an in-memory `X-Admin-Key` (never persisted to `sessionStorage`) to approve/reject corrections atomically (`409 Conflict` on replay, updating Neon in place without re-embedding) and monitor daily query volume, unique searchers, latency, and error logs.
-* **Defense-in-Depth Rate Limiting & Origin Hardening:** Atomic Postgres fixed-window counters (`rate_limit_windows`) with per-client HMAC-SHA256 IP hashing from `CloudFront-Viewer-Address`, global daily circuit breakers for both RAG and raw search, admin brute-force lockout, CloudFront `X-Origin-Verify` header validation, and AWS SSM Parameter Store `SecureString` secrets.
+* **Defense-in-Depth Rate Limiting & Origin Hardening:** Atomic Postgres fixed-window counters (`rate_limit_windows`) with per-client HMAC-SHA256 IP hashing from `CF-Connecting-IP`, global daily circuit breakers for both RAG and raw search, admin brute-force lockout, Cloudflare Pages Function `X-Origin-Verify` header validation, and AWS SSM Parameter Store `SecureString` secrets.
 
 ---
 
@@ -40,10 +40,10 @@ flowchart LR
         JSON -.->|"Async Speaker Resolution (gpt-4o)"| DB
     end
 
-    subgraph Serving ["Serverless Production Stack (AWS + Terraform)"]
-        USER["User Browser"] --> CF["AWS CloudFront (HTTPS + CSP/HSTS)"]
-        CF -->|"/* (OAC)"| S3["Private S3 (Astro SSG)"]
-        CF -->|"/api/* (strip /api + X-Origin-Verify)"| LAMBDA["AWS Lambda Container + Web Adapter (FastAPI SSE)"]
+    subgraph Serving ["Serverless Production Stack (Cloudflare Pages + AWS Lambda)"]
+        USER["User Browser"] --> CF["Cloudflare Pages (HTTPS + CSP/HSTS + Free Edge WAF)"]
+        CF -->|"/*"| SSG["Astro SSG Static Assets"]
+        CF -->|"/api/* (Pages Function + X-Origin-Verify)"| LAMBDA["AWS Lambda Container + Web Adapter (FastAPI SSE)"]
         SSM["AWS SSM Parameter Store (SecureString)"] -.->|"Cold-start secrets"| LAMBDA
         LAMBDA <-->|"pgvector Cosine Search + Atomic Rate Limits/Logs"| DB
         LAMBDA <-->|"Embeddings + gpt-4o-mini Stream"| OAI["OpenAI API"]
@@ -58,8 +58,8 @@ flowchart LR
    Raw WhisperX transcripts are staged locally as JSON before chunking, decoupling GPU transcription from chunking experiments. `HybridSemanticChunker` computes sliding-window (`window_size=2`) `text-embedding-3-small` cosine distances between adjacent utterances and splits at the 95th-percentile semantic shift (`breakpoint_percentile=95.0`) with a hard `max_tokens=400` guardrail, assigning `speaker_name` by dominant word count.
 3. **Pausable, Resumable Local GPU Backfill**
    Running WhisperX + Pyannote locally on a CUDA GPU (e.g., RTX 4060) costs $0 in cloud compute and avoids datacenter YouTube bot blocks. The `uv run backfill` orchestrator maintains a channel manifest (`data/backfill_manifest.json`) and per-episode checkpoint state (`data/backfill_state.json`), supports graceful `Ctrl+C` pausing, thermal cooldowns, and auto-deletes downloaded MP3s once transcribed.
-4. **Hardened Serverless FastAPI with Native SSE Streaming**
-   Instead of running an always-on ALB + ECS Fargate service (~$26–$30/mo), `services/query_api/` is packaged as an AWS Lambda Container Image with the **AWS Lambda Web Adapter**, a `RESPONSE_STREAM` Function URL, and a `reserved_concurrent_executions = 10` cap. CloudFront proxies `/api/*` to Lambda (stripping `/api` and injecting `X-Origin-Verify`), enforces HSTS/CSP/`nosniff`/`X-Frame-Options: DENY` headers, and serves the static Astro site and streaming API from one HTTPS origin. Runtime secrets are fetched from AWS SSM Parameter Store (`SecureString`) on cold start rather than stored in Terraform state.
+4. **Hardened Serverless Stack (Cloudflare Pages + AWS Lambda SSE)**
+   Instead of running an always-on ALB + ECS Fargate service (~$26–$30/mo), `apps/web/` deploys directly to **Cloudflare Pages** ($0/mo, Git-integrated auto-deploys, unlimited static bandwidth, CSP/HSTS via `public/_headers`, and free edge WAF), while `services/query_api/` runs as an **AWS Lambda Container Image** with the **AWS Lambda Web Adapter**, a `RESPONSE_STREAM` Function URL, and `reserved_concurrent_executions = 10`. A lightweight Pages Function (`functions/api/[[path]].ts`) streams `/api/*` straight to Lambda, injecting `X-Origin-Verify` and forwarding `CF-Connecting-IP`. Runtime secrets are fetched from AWS SSM Parameter Store (`SecureString`, $0/mo) on cold start rather than stored in Terraform state.
 
 ---
 
@@ -83,7 +83,9 @@ SQL migrations live in [`services/ingestion/sql/`](services/ingestion/sql/):
 ```text
 .
 ├── apps/
-│   └── web/                    # Astro static frontend (SSG): archive search UI + /admin dashboard
+│   └── web/                    # Astro static frontend (SSG) hosted on Cloudflare Pages
+│       ├── functions/api/      # Cloudflare Pages Function ([[path]].ts) proxying /api/* -> AWS Lambda SSE
+│       ├── public/             # Static _headers (HSTS, CSP, nosniff, X-Frame-Options: DENY)
 │       └── src/
 │           ├── lib/            # Shared TypeScript modules (types, sanitize/safeYoutubeUrl, format, theme)
 │           └── pages/          # index.astro (search/RAG) and admin.astro (review queue & analytics)
@@ -96,7 +98,7 @@ SQL migrations live in [`services/ingestion/sql/`](services/ingestion/sql/):
 │   └── query_api/              # FastAPI RAG & admin API + multi-stage AWS Lambda Web Adapter Dockerfile
 │       ├── src/query_api/      # main, config, dependencies, exceptions, logging_utils, rag, schemas, routers/, repositories/
 │       └── tests/              # pytest security & API test suite
-├── infrastructure/             # Terraform IaC (ECR, Lambda Function URL, SSM IAM, S3, CloudFront + CSP/HSTS)
+├── infrastructure/             # Terraform IaC (ECR, AWS Lambda Function URL, SSM IAM, CloudWatch Logs)
 ├── data/
 │   ├── samples/                # Golden Sample raw WhisperX JSONs used for chunker calibration
 │   └── sweep_results*.json     # HybridSemanticChunker parameter sweep benchmarks
@@ -115,7 +117,7 @@ SQL migrations live in [`services/ingestion/sql/`](services/ingestion/sql/):
 | **Database** | Neon PostgreSQL + `pgvector` (HNSW index), `psycopg` / `psycopg_pool` |
 | **Backend API** | FastAPI, Pydantic, Uvicorn, AWS Lambda Web Adapter (`RESPONSE_STREAM`) |
 | **Frontend** | Astro (Static Site Generation / SSG), vanilla TypeScript & CSS (Light/Dark themes) |
-| **Infrastructure** | Terraform, AWS ECR, AWS Lambda, Private AWS S3, AWS CloudFront (OAC + CloudFront Functions), CloudWatch Logs |
+| **Infrastructure** | Cloudflare Pages (+ Pages Functions & WAF), Terraform, AWS ECR, AWS Lambda, AWS SSM Parameter Store, CloudWatch Logs |
 
 ---
 
@@ -171,9 +173,9 @@ uv run backfill --max-episodes 5 --batch-size 8 --cooldown-seconds 30
 
 ---
 
-## AWS Deployment & Releases
+## Production Deployment & Releases
 
-Production deployment (SSM Parameter Store secrets, ECR, Lambda `RESPONSE_STREAM` Function URL, private S3, and CloudFront `/api/*` routing with security headers) is managed via Terraform in [`infrastructure/`](infrastructure/). See [`infrastructure/README.md`](infrastructure/README.md) for the step-by-step deployment guide.
+Backend deployment (SSM Parameter Store secrets, ECR, and AWS Lambda `RESPONSE_STREAM` Function URL) is managed via Terraform in [`infrastructure/`](infrastructure/), and the Astro frontend + `/api/*` edge proxy deploys automatically via **Cloudflare Pages**. See [`infrastructure/README.md`](infrastructure/README.md) for the step-by-step deployment guide.
 
 Recent release notes:
 * [2026-12-23 — Security Hardening & Clean Architecture Refactor](docs/releases/2026-12-23-security-hardening-and-architecture.md)

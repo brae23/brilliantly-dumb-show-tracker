@@ -46,7 +46,18 @@ def _make_settings(**overrides) -> Settings:
     return Settings(**defaults)
 
 
-def test_extract_client_ip_prefers_cloudfront_viewer_address_when_verified():
+def test_extract_client_ip_prefers_trusted_edge_headers_when_verified():
+    req_cf_pages = SimpleNamespace(
+        headers={
+            "x-forwarded-for": "1.2.3.4",
+            "cf-connecting-ip": "203.0.113.77",
+        },
+        client=SimpleNamespace(host="10.0.0.1"),
+    )
+    assert extract_client_ip(req_cf_pages, behind_trusted_proxy=True) == "203.0.113.77"
+    # Without proxy verification, CF-Connecting-IP and X-Forwarded-For must NOT be trusted
+    assert extract_client_ip(req_cf_pages, behind_trusted_proxy=False) == "10.0.0.1"
+
     req_v4 = SimpleNamespace(
         headers={
             "x-forwarded-for": "1.2.3.4",
@@ -54,16 +65,14 @@ def test_extract_client_ip_prefers_cloudfront_viewer_address_when_verified():
         },
         client=SimpleNamespace(host="10.0.0.1"),
     )
-    assert extract_client_ip(req_v4, behind_cloudfront=True) == "198.51.100.42"
+    assert extract_client_ip(req_v4, behind_trusted_proxy=True) == "198.51.100.42"
 
     req_v6 = SimpleNamespace(
         headers={"cloudfront-viewer-address": "[2001:db8::1]:44321"},
         client=SimpleNamespace(host="10.0.0.1"),
     )
-    assert extract_client_ip(req_v6, behind_cloudfront=True) == "2001:db8::1"
-
-    # Without CloudFront verification, X-Forwarded-For must NOT be trusted
-    assert extract_client_ip(req_v4, behind_cloudfront=False) == "10.0.0.1"
+    assert extract_client_ip(req_v6, behind_trusted_proxy=True) == "2001:db8::1"
+    assert extract_client_ip(req_v4, behind_trusted_proxy=False) == "10.0.0.1"
 
 
 def test_prod_disables_openapi_and_enforces_origin_verify():
