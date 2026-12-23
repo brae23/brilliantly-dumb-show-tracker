@@ -86,7 +86,7 @@ const exampleQueries = [
               <select id="topk-select" aria-label="Number of clips">
                 <option value="5" selected>Top 5</option>
                 <option value="8">Top 8</option>
-                <option value="12">Top 12</option>
+                <option id="topk-12-option" value="12" disabled hidden>Top 12</option>
               </select>
             </label>
           </div>
@@ -132,33 +132,10 @@ const exampleQueries = [
 </Layout>
 
 <script>
-  interface ChunkResult {
-    id: number;
-    episode_id: string;
-    episode_title: string | null;
-    chunk_index: number;
-    speaker_name: string;
-    text_content: string;
-    start_time: number;
-    end_time: number;
-    youtube_timestamp_url: string | null;
-    token_count: number;
-    similarity: number;
-  }
-
-  interface EpisodeSummary {
-    episode_id: string;
-    title: string | null;
-    youtube_url: string;
-    duration_seconds: number | null;
-    chunk_count: number;
-  }
-
-  interface SpeakerSummary {
-    speaker_name: string;
-    chunk_count: number;
-    episode_count: number;
-  }
+  import { formatDurationMin, formatTimestamp } from '../lib/format';
+  import { escapeHtml, safeYoutubeUrl } from '../lib/sanitize';
+  import { initThemeToggle } from '../lib/theme';
+  import type { ChunkResult, EpisodeSummary, SpeakerSummary } from '../lib/types';
 
   const mainEl = document.querySelector<HTMLElement>('main.container');
   const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -175,6 +152,7 @@ const exampleQueries = [
   const speakerSelect = document.getElementById('speaker-select') as HTMLSelectElement;
   const episodeSelect = document.getElementById('episode-select') as HTMLSelectElement;
   const topkSelect = document.getElementById('topk-select') as HTMLSelectElement;
+  const topk12Option = document.getElementById('topk-12-option') as HTMLOptionElement;
   const errorBanner = document.getElementById('error-banner')!;
   const loadingState = document.getElementById('loading-state')!;
   const loadingText = document.getElementById('loading-text')!;
@@ -212,44 +190,7 @@ const exampleQueries = [
   let currentMode: 'query' | 'search' = 'query';
   let activeController: AbortController | null = null;
 
-  function syncThemeButton() {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    themeIcon.textContent = isDark ? '☀' : '☾';
-    themeLabel.textContent = isDark ? 'Light' : 'Dark';
-  }
-
-  themeToggle.addEventListener('click', () => {
-    const current = document.documentElement.getAttribute('data-theme');
-    const next = current === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('bds-theme', next);
-    syncThemeButton();
-  });
-
-  syncThemeButton();
-
-  function escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  function formatTimestamp(seconds: number): string {
-    const total = Math.max(0, Math.floor(seconds));
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
-  }
-
-  function formatDurationMin(seconds: number | null): string {
-    if (!seconds) return '';
-    return `${Math.round(seconds / 60)}m`;
-  }
+  initThemeToggle(themeToggle, themeIcon, themeLabel);
 
   function renderExampleChips(mode: 'query' | 'search') {
     const chipsHtml = EXAMPLES_BY_MODE[mode]
@@ -317,8 +258,9 @@ const exampleQueries = [
         const endLabel = formatTimestamp(chunk.end_time);
         const matchPct = Math.round(chunk.similarity * 100);
         const epLabel = chunk.episode_title || `Episode ${chunk.episode_id}`;
-        const ytBtn = chunk.youtube_timestamp_url
-          ? `<a class="yt-link" href="${escapeHtml(chunk.youtube_timestamp_url)}" target="_blank" rel="noopener noreferrer">Watch on YouTube (${startLabel}) ↗</a>`
+        const safeUrl = safeYoutubeUrl(chunk.youtube_timestamp_url);
+        const ytBtn = safeUrl
+          ? `<a class="yt-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Watch on YouTube (${startLabel}) ↗</a>`
           : '';
 
         const speakerOptions = knownSpeakers
@@ -571,6 +513,12 @@ const exampleQueries = [
       currentMode = nextMode;
       queryInput.placeholder = PLACEHOLDER_BY_MODE[nextMode];
       submitLabel.textContent = nextMode === 'query' ? 'Ask →' : 'Search →';
+      const allowTop12 = nextMode === 'search';
+      topk12Option.disabled = !allowTop12;
+      topk12Option.hidden = !allowTop12;
+      if (!allowTop12 && topkSelect.value === '12') {
+        topkSelect.value = '8';
+      }
       renderExampleChips(currentMode);
     });
   });

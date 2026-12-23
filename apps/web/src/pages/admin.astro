@@ -76,57 +76,10 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
 </Layout>
 
 <script>
-  interface CorrectionRecord {
-    id: number;
-    chunk_id: number;
-    episode_id: string;
-    episode_title: string | null;
-    start_time: number;
-    youtube_timestamp_url: string | null;
-    text_content: string;
-    current_speaker: string;
-    suggested_speaker: string;
-    reason: string | null;
-    status: string;
-    created_at: string;
-  }
-
-  interface DailyQueryStat {
-    day: string;
-    total_queries: number;
-    rag_queries: number;
-    search_queries: number;
-    unique_users: number;
-    error_count: number;
-    avg_latency_ms: number;
-  }
-
-  interface QueryLogEntry {
-    id: number;
-    mode: string;
-    query_text: string;
-    speaker_filter: string | null;
-    episode_filter: string | null;
-    result_count: number;
-    latency_ms: number;
-    status_code: number;
-    error_message: string | null;
-    created_at: string;
-  }
-
-  interface AnalyticsResponse {
-    days: number;
-    queries_today: number;
-    unique_users_today: number;
-    total_queries_window: number;
-    rag_queries_window: number;
-    search_queries_window: number;
-    error_count_window: number;
-    avg_latency_ms_window: number;
-    daily: DailyQueryStat[];
-    recent_queries: QueryLogEntry[];
-    recent_errors: QueryLogEntry[];
-  }
+  import { formatDateTime, formatTimestamp } from '../lib/format';
+  import { escapeHtml, safeYoutubeUrl } from '../lib/sanitize';
+  import { initThemeToggle } from '../lib/theme';
+  import type { AnalyticsResponse, CorrectionRecord } from '../lib/types';
 
   const mainEl = document.querySelector<HTMLElement>('main.container');
   const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -151,48 +104,11 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
   let activeTab: 'queue' | 'analytics' = 'queue';
 
-  function syncThemeButton() {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    themeIcon.textContent = isDark ? '☀' : '☾';
-    themeLabel.textContent = isDark ? 'Light' : 'Dark';
-  }
-
-  themeToggle.addEventListener('click', () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('bds-theme', next);
-    syncThemeButton();
-  });
-  syncThemeButton();
-
-  function escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  function formatTs(seconds: number): string {
-    const total = Math.max(0, Math.floor(seconds));
-    const m = Math.floor(total / 60);
-    const s = String(total % 60).padStart(2, '0');
-    return `${m}:${s}`;
-  }
-
-  function formatDateTime(iso: string): string {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-  }
-
-  const savedKey = sessionStorage.getItem('bds-admin-key');
-  if (savedKey) adminKeyInput.value = savedKey;
+  initThemeToggle(themeToggle, themeIcon, themeLabel);
 
   async function loadQueue() {
     const key = adminKeyInput.value.trim();
     if (!key) return;
-    sessionStorage.setItem('bds-admin-key', key);
 
     adminStatus.textContent = 'Loading corrections...';
     adminStatus.className = 'admin-status';
@@ -218,8 +134,9 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
       queueList.innerHTML = items
         .map((item) => {
           const epLabel = item.episode_title || item.episode_id;
-          const ytLink = item.youtube_timestamp_url
-            ? `<a class="yt-link" href="${escapeHtml(item.youtube_timestamp_url)}" target="_blank" rel="noopener noreferrer">Verify on YouTube (${formatTs(item.start_time)}) ↗</a>`
+          const safeUrl = safeYoutubeUrl(item.youtube_timestamp_url);
+          const ytLink = safeUrl
+            ? `<a class="yt-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Verify on YouTube (${formatTimestamp(item.start_time)}) ↗</a>`
             : '';
           const actions =
             item.status === 'pending'
@@ -258,7 +175,6 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   async function loadAnalytics() {
     const key = adminKeyInput.value.trim();
     if (!key) return;
-    sessionStorage.setItem('bds-admin-key', key);
 
     adminStatus.textContent = 'Loading analytics...';
     adminStatus.className = 'admin-status';
@@ -443,7 +359,7 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     }
   });
 
-  if (savedKey) refreshActiveTab();
+  // Admin key stays in memory only (never stored in sessionStorage/localStorage)
 </script>
 
 <style>
