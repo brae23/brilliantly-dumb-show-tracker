@@ -33,10 +33,15 @@ class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=300, description="Natural language search query")
     top_k: int = Field(default=5, ge=1, le=12, description="Number of chunks to return")
     speaker_name: Optional[str] = Field(
-        default=None, description="Optional exact speaker_name filter (e.g., 'Bob', 'Mikey V')"
+        default=None,
+        max_length=128,
+        description="Optional exact speaker_name filter (e.g., 'Bob', 'Mikey V')",
     )
     episode_id: Optional[str] = Field(
-        default=None, description="Optional YouTube episode_id filter"
+        default=None,
+        max_length=32,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="Optional YouTube episode_id filter",
     )
     min_similarity: Optional[float] = Field(
         default=None, ge=0.0, le=1.0, description="Optional minimum cosine similarity threshold"

@@ -1,13 +1,21 @@
-project_name        = "bds-rag"
-environment         = "prod"
-aws_region          = "us-east-2"
-query_api_image_tag = "latest"
-query_api_memory    = 512
-query_api_timeout   = 60
+project_name                   = "bds-rag"
+environment                    = "prod"
+aws_region                     = "us-east-2"
+query_api_image_tag            = "latest"
+query_api_memory               = 512
+query_api_timeout              = 60
+query_api_reserved_concurrency = 10
 
-# Fill these in your local gitignored terraform.tfvars (never commit!)
-database_url   = "postgresql://user:pass@ep-xxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require"
-openai_api_key = "sk-..."
-admin_api_key  = "choose-a-strong-admin-secret"
+# Shared secret injected by CloudFront as X-Origin-Verify (store the same value in SSM at /bds-rag/prod/origin-verify-secret)
+origin_verify_secret = "replace-with-32-byte-random-hex"
 
-extra_cors_origins = ["http://localhost:4321"]
+# Rate limits & token caps
+max_answer_tokens         = 350
+rag_rate_limit_hourly     = 10
+rag_rate_limit_daily      = 30
+rag_global_daily_limit    = 1000
+search_rate_limit_hourly  = 60
+search_global_daily_limit = 5000
+
+# Keep empty in prod (CloudFront serves /api/* same-origin)
+extra_cors_origins = []

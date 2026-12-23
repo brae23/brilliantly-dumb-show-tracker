@@ -1,7 +1,7 @@
-"""Configuration loader for the Query API service."""
+"""Configuration loader for the Query API service (env vars, .env.local, and AWS SSM)."""
 
-import os
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -30,30 +30,40 @@ def _load_env_file(env_path: Optional[Path]) -> None:
             os.environ[key] = value
 
 
-@dataclass(frozen=True)
-class Settings:
-    database_url: str
-    openai_api_key: str
-    admin_api_key: str
-    embedding_model: str
-    chat_model: str
-    max_answer_tokens: int
-    rag_rate_limit_hourly: int
-    rag_rate_limit_daily: int
-    rag_global_daily_limit: int
-    search_rate_limit_hourly: int
-    cors_origins: List[str]
-    host: str
-    port: int
+def _load_ssm_parameters(prefix: str) -> None:
+    """Fetch SecureString parameters from AWS SSM Parameter Store (Standard tier = $0/mo).
+    Populates os.environ only for keys not already set. Runs once on Lambda cold start.
+    """
+    normalized = "/" + prefix.strip("/") + "/"
+    import boto3  # Lazy import so local dev without SSM never initializes boto3
 
+    client = boto3.client("ssm", region_name=os.getenv("AWS_REGION", "us-east-2"))
+    next_token: Optional[str] = None
+    mapping = {
+        "database-url": "DATABASE_URL",
+        "openai-api-key": "OPENAI_API_KEY",
+        "admin-api-key": "ADMIN_API_KEY",
+        "origin-verify-secret": "ORIGIN_VERIFY_SECRET",
+        "ip-hash-secret": "IP_HASH_SECRET",
+    }
 
-def get_cors_origins() -> List[str]:
-    _load_env_file(_find_env_file())
-    cors_raw = os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:4321,http://127.0.0.1:4321,http://localhost:3000",
-    )
-    return [o.strip() for o in cors_raw.split(",") if o.strip()]
+    while True:
+        kwargs = {
+            "Path": normalized,
+            "Recursive": False,
+            "WithDecryption": True,
+        }
+        if next_token:
+            kwargs["NextToken"] = next_token
+        resp = client.get_parameters_by_path(**kwargs)
+        for param in resp.get("Parameters", []):
+            leaf = param["Name"].rsplit("/", 1)[-1].lower()
+            env_key = mapping.get(leaf)
+            if env_key and not os.getenv(env_key):
+                os.environ[env_key] = str(param["Value"]).strip()
+        next_token = resp.get("NextToken")
+        if not next_token:
+            break
 
 
 def _clean_env(name: str, default: str = "") -> str:
@@ -61,30 +71,76 @@ def _clean_env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip().strip('"').strip("'")
 
 
+@dataclass(frozen=True)
+class Settings:
+    environment: str
+    database_url: str
+    openai_api_key: str
+    admin_api_key: str
+    origin_verify_secret: str
+    ip_hash_secret: str
+    embedding_model: str
+    chat_model: str
+    max_answer_tokens: int
+    rag_rate_limit_hourly: int
+    rag_rate_limit_daily: int
+    rag_global_daily_limit: int
+    search_rate_limit_hourly: int
+    search_global_daily_limit: int
+    admin_auth_max_failures_15m: int
+    cors_origins: List[str]
+    host: str
+    port: int
+
+
+def get_cors_origins() -> List[str]:
+    _load_env_file(_find_env_file())
+    env = _clean_env("ENVIRONMENT", "dev").lower()
+    default_cors = (
+        ""
+        if env == "prod"
+        else "http://localhost:4321,http://127.0.0.1:4321,http://localhost:3000"
+    )
+    cors_raw = os.getenv("CORS_ORIGINS", default_cors)
+    return [o.strip() for o in cors_raw.split(",") if o.strip()]
+
+
 def load_settings() -> Settings:
     _load_env_file(_find_env_file())
+
+    ssm_prefix = _clean_env("SSM_PARAM_PREFIX")
+    if ssm_prefix:
+        _load_ssm_parameters(ssm_prefix)
 
     database_url = _clean_env("DATABASE_URL")
     if not database_url:
         raise ValueError(
-            "DATABASE_URL is required (set in environment or repo-root .env.local)."
+            "DATABASE_URL is required (set in environment, AWS SSM, or repo-root .env.local)."
         )
 
+    environment = _clean_env("ENVIRONMENT", "dev").lower()
     openai_api_key = _clean_env("OPENAI_API_KEY")
     admin_api_key = _clean_env("ADMIN_API_KEY")
+    origin_verify_secret = _clean_env("ORIGIN_VERIFY_SECRET")
+    ip_hash_secret = _clean_env("IP_HASH_SECRET") or admin_api_key or "dev-local-pepper"
 
     return Settings(
+        environment=environment,
         database_url=database_url,
         openai_api_key=openai_api_key,
         admin_api_key=admin_api_key,
-        embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"),
-        chat_model=os.getenv("CHAT_MODEL", "gpt-4o-mini"),
-        max_answer_tokens=int(os.getenv("MAX_ANSWER_TOKENS", "350")),
-        rag_rate_limit_hourly=int(os.getenv("RAG_RATE_LIMIT_HOURLY", "10")),
-        rag_rate_limit_daily=int(os.getenv("RAG_RATE_LIMIT_DAILY", "30")),
-        rag_global_daily_limit=int(os.getenv("RAG_GLOBAL_DAILY_LIMIT", "1000")),
-        search_rate_limit_hourly=int(os.getenv("SEARCH_RATE_LIMIT_HOURLY", "60")),
+        origin_verify_secret=origin_verify_secret,
+        ip_hash_secret=ip_hash_secret,
+        embedding_model=_clean_env("EMBEDDING_MODEL", "text-embedding-3-small"),
+        chat_model=_clean_env("CHAT_MODEL", "gpt-4o-mini"),
+        max_answer_tokens=int(_clean_env("MAX_ANSWER_TOKENS", "350")),
+        rag_rate_limit_hourly=int(_clean_env("RAG_RATE_LIMIT_HOURLY", "10")),
+        rag_rate_limit_daily=int(_clean_env("RAG_RATE_LIMIT_DAILY", "30")),
+        rag_global_daily_limit=int(_clean_env("RAG_GLOBAL_DAILY_LIMIT", "1000")),
+        search_rate_limit_hourly=int(_clean_env("SEARCH_RATE_LIMIT_HOURLY", "60")),
+        search_global_daily_limit=int(_clean_env("SEARCH_GLOBAL_DAILY_LIMIT", "5000")),
+        admin_auth_max_failures_15m=int(_clean_env("ADMIN_AUTH_MAX_FAILURES_15M", "5")),
         cors_origins=get_cors_origins(),
-        host=os.getenv("QUERY_API_HOST", "127.0.0.1"),
-        port=int(os.getenv("QUERY_API_PORT", "8000")),
+        host=_clean_env("QUERY_API_HOST", "127.0.0.1"),
+        port=int(_clean_env("QUERY_API_PORT", "8000")),
     )

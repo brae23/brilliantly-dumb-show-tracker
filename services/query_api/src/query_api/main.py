@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import time
 import traceback
 from typing import Iterator, List, Literal, Optional
@@ -18,7 +19,9 @@ from openai import OpenAI
 
 from query_api.config import Settings, get_cors_origins, load_settings
 from query_api.db import (
+    ConflictError,
     RateLimitExceeded,
+    check_admin_auth_lockout,
     check_and_record_rate_limit,
     create_pool,
     create_speaker_correction,
@@ -27,6 +30,7 @@ from query_api.db import (
     list_episodes,
     list_speaker_corrections,
     list_speakers,
+    record_admin_auth_failure,
     record_query_log,
     review_speaker_correction,
     search_similar_chunks,
@@ -80,23 +84,65 @@ async def lifespan(app: FastAPI):
         app.state.pool.close()
 
 
+def _extract_client_ip(request: Request, behind_cloudfront: bool) -> str:
+    """Derive a non-spoofable client IP.
+    When behind CloudFront (verified by X-Origin-Verify), trust CloudFront-Viewer-Address.
+    Otherwise fall back to request.client.host so X-Forwarded-For cannot be spoofed."""
+    if behind_cloudfront:
+        cf_addr = request.headers.get("cloudfront-viewer-address", "").strip()
+        if cf_addr:
+            if cf_addr.startswith("["):
+                # IPv6 format: [2001:db8::1]:12345
+                return cf_addr.split("]", 1)[0].lstrip("[")
+            return cf_addr.rsplit(":", 1)[0]
+    return request.client.host if request.client else "unknown"
+
+
 def create_app() -> FastAPI:
+    is_prod = os.getenv("ENVIRONMENT", "dev").strip().lower() == "prod"
     app = FastAPI(
         title="The Brilliantly Dumb Show — RAG Query API",
         version="0.1.0",
         description="Semantic search and grounded RAG Q&A over podcast transcripts in Neon pgvector.",
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
         lifespan=lifespan,
     )
 
-    # Configure CORS from env or local Astro defaults
+    # Tight CORS policy: production is same-origin via CloudFront /api/*
     cors_origins = get_cors_origins()
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+            allow_headers=["Content-Type", "Accept", "X-Admin-Key"],
+        )
+
+    @app.middleware("http")
+    async def origin_verification_middleware(request: Request, call_next):
+        settings: Optional[Settings] = getattr(request.app.state, "settings", None)
+        expected = settings.origin_verify_secret if settings else ""
+        if expected:
+            # Allow internal Lambda Web Adapter localhost readiness probe on /health
+            is_local_health = (
+                request.url.path == "/health"
+                and request.client is not None
+                and request.client.host in ("127.0.0.1", "::1")
+            )
+            if not is_local_health:
+                supplied = request.headers.get("x-origin-verify", "").strip()
+                if not supplied or not hmac.compare_digest(supplied, expected):
+                    _log_json(
+                        "ERROR",
+                        "origin_verify_rejected",
+                        path=request.url.path,
+                        client_host=request.client.host if request.client else "unknown",
+                    )
+                    return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        return await call_next(request)
 
     @app.middleware("http")
     async def structured_request_logging(request: Request, call_next):
@@ -177,27 +223,62 @@ def create_app() -> FastAPI:
             and hmac.compare_digest(x_admin_key.strip(), configured)
         )
 
+    def _reporter_hash(request: Request) -> str:
+        settings: Settings = request.app.state.settings
+        client_ip = _extract_client_ip(request, behind_cloudfront=bool(settings.origin_verify_secret))
+        return hmac.new(
+            settings.ip_hash_secret.encode("utf-8"),
+            client_ip.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
     def _require_admin(request: Request, x_admin_key: Optional[str]) -> None:
-        if not request.app.state.settings.admin_api_key:
+        settings: Settings = request.app.state.settings
+        if not settings.admin_api_key:
             raise HTTPException(
                 status_code=503,
                 detail="ADMIN_API_KEY is not configured on the server.",
             )
-        if not _is_valid_admin(request, x_admin_key):
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key.")
+        client_hash = _reporter_hash(request)
+        try:
+            check_admin_auth_lockout(
+                request.app.state.pool,
+                client_hash,
+                max_failures_15m=settings.admin_auth_max_failures_15m,
+            )
+        except RateLimitExceeded as exc:
+            _log_json("ERROR", "admin_auth_locked_out", path=request.url.path, client_hash=client_hash)
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
 
-    def _reporter_hash(request: Request) -> str:
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        client_ip = forwarded or (request.client.host if request.client else "unknown")
-        return hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:32]
+        if not _is_valid_admin(request, x_admin_key):
+            failures = record_admin_auth_failure(request.app.state.pool, client_hash)
+            _log_json(
+                "ERROR",
+                "admin_auth_failed",
+                path=request.url.path,
+                client_hash=client_hash,
+                failures_15m=failures,
+            )
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key.")
 
     def _enforce_rate_limit(
         request: Request,
         bucket: Literal["rag", "search"],
         x_admin_key: Optional[str],
     ) -> None:
-        if _is_valid_admin(request, x_admin_key):
-            return
+        if x_admin_key:
+            if _is_valid_admin(request, x_admin_key):
+                return
+            _log_json(
+                "ERROR",
+                "invalid_admin_key_on_public_route",
+                path=request.url.path,
+                client_hash=_reporter_hash(request),
+            )
         settings: Settings = request.app.state.settings
         try:
             if bucket == "rag":
@@ -215,6 +296,7 @@ def create_app() -> FastAPI:
                     bucket="search",
                     client_hash=_reporter_hash(request),
                     hourly_limit=settings.search_rate_limit_hourly,
+                    global_daily_limit=settings.search_global_daily_limit,
                 )
         except RateLimitExceeded as exc:
             raise HTTPException(
@@ -368,14 +450,22 @@ def create_app() -> FastAPI:
                 _safe_record_query(request, "rag", payload, len(sources), started, 200)
                 yield _sse("done", {"done": True})
             except Exception as exc:
+                err_id = uuid.uuid4().hex[:12]
                 _log_json(
                     "ERROR",
                     "sse_stream_error",
+                    request_id=err_id,
                     error=str(exc),
                     traceback=traceback.format_exc(),
                 )
                 _safe_record_query(request, "rag", payload, len(sources), started, 500, str(exc))
-                yield _sse("error", {"detail": str(exc)})
+                yield _sse(
+                    "error",
+                    {
+                        "detail": "Stream interrupted due to an internal error.",
+                        "request_id": err_id,
+                    },
+                )
 
         return StreamingResponse(
             event_generator(),
@@ -399,17 +489,21 @@ def create_app() -> FastAPI:
         request: Request,
     ) -> SpeakerCorrectionRecord:
         try:
-            record = create_speaker_correction(
+            return create_speaker_correction(
                 pool=request.app.state.pool,
                 chunk_id=chunk_id,
                 suggested_speaker=payload.suggested_speaker,
                 reason=payload.reason,
                 reporter_hash=_reporter_hash(request),
             )
-            assert record is not None
-            return record
-        except PermissionError as exc:
-            raise HTTPException(status_code=429, detail=str(exc))
+        except RateLimitExceeded as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=str(exc),
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
@@ -476,6 +570,8 @@ def create_app() -> FastAPI:
                 correction_id=correction_id,
                 approve=True,
             )
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -496,6 +592,8 @@ def create_app() -> FastAPI:
                 correction_id=correction_id,
                 approve=False,
             )
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -521,11 +619,12 @@ app = create_app()
 
 def run() -> None:
     settings = load_settings()
+    reload_enabled = os.getenv("UVICORN_RELOAD", "false").strip().lower() == "true"
     uvicorn.run(
         "query_api.main:app",
         host=settings.host,
         port=settings.port,
-        reload=True,
+        reload=reload_enabled,
     )
 
 

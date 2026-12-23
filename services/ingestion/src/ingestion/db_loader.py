@@ -67,19 +67,18 @@ def _embed_texts(
 
 
 def init_schema(conn: psycopg.Connection) -> None:
-    schema_sql = (SQL_DIR / "001_init_pgvector_schema.sql").read_text(encoding="utf-8")
-    corrections_sql = (SQL_DIR / "003_speaker_corrections.sql").read_text(encoding="utf-8")
-    rate_limits_sql = (SQL_DIR / "004_rate_limits.sql").read_text(encoding="utf-8")
-    query_logs_sql = (SQL_DIR / "005_query_logs.sql").read_text(encoding="utf-8")
+    sql_files = [
+        "001_init_pgvector_schema.sql",
+        "003_speaker_corrections.sql",
+        "004_rate_limits.sql",
+        "005_query_logs.sql",
+        "006_security_hardening.sql",
+    ]
     with conn.cursor() as cur:
-        cur.execute(schema_sql)
-        cur.execute(corrections_sql)
-        cur.execute(rate_limits_sql)
-        cur.execute(query_logs_sql)
+        for fname in sql_files:
+            cur.execute((SQL_DIR / fname).read_text(encoding="utf-8"))
     conn.commit()
-    print(
-        "Initialized pgvector schema (episodes, chunks, speaker_corrections, api_rate_limits, query_logs)."
-    )
+    print(f"Initialized pgvector schema ({', '.join(sql_files)}).")
 
 
 def create_hnsw_index(conn: psycopg.Connection) -> None:

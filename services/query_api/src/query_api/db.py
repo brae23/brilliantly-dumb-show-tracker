@@ -1,8 +1,10 @@
 """Neon PostgreSQL + pgvector connection pool and query helpers."""
 
+import random
 from typing import List, Optional, Tuple
 
 from pgvector.psycopg import register_vector
+import psycopg
 from psycopg_pool import ConnectionPool
 
 from query_api.schemas import (
@@ -20,7 +22,7 @@ def create_pool(database_url: str) -> ConnectionPool:
     return ConnectionPool(
         conninfo=database_url,
         min_size=1,
-        max_size=5,
+        max_size=2,
         configure=register_vector,
         check=ConnectionPool.check_connection,
         open=True,
@@ -171,6 +173,10 @@ def search_similar_chunks(
     ]
 
 
+class ConflictError(Exception):
+    """Raised when a state transition or duplicate submission conflicts with existing DB state."""
+
+
 def create_speaker_correction(
     pool: ConnectionPool,
     chunk_id: int,
@@ -178,8 +184,8 @@ def create_speaker_correction(
     reason: Optional[str],
     reporter_hash: str,
     hourly_limit: int = 15,
-) -> Optional[SpeakerCorrectionRecord]:
-    """Insert a pending speaker correction; raises ValueError on rate limit or LookupError if chunk missing."""
+) -> SpeakerCorrectionRecord:
+    """Insert a pending speaker correction; enforces hourly rate limit and deduplicates pending reports."""
     with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -192,7 +198,10 @@ def create_speaker_correction(
         )
         recent_count = int(cur.fetchone()[0])
         if recent_count >= hourly_limit:
-            raise PermissionError("Rate limit exceeded. Please try again later.")
+            raise RateLimitExceeded(
+                "Too many speaker suggestions submitted recently. Please try again later.",
+                retry_after_seconds=3600,
+            )
 
         cur.execute(
             """
@@ -212,24 +221,28 @@ def create_speaker_correction(
         if current_speaker.strip().lower() == suggested_speaker.strip().lower():
             raise ValueError("Suggested speaker matches the current speaker.")
 
-        cur.execute(
-            """
-            INSERT INTO speaker_corrections (
-                chunk_id, current_speaker, suggested_speaker, reason, reporter_hash, status
+        try:
+            cur.execute(
+                """
+                INSERT INTO speaker_corrections (
+                    chunk_id, current_speaker, suggested_speaker, reason, reporter_hash, status
+                )
+                VALUES (%s, %s, %s, %s, %s, 'pending')
+                RETURNING id, status, created_at, reviewed_at
+                """,
+                (
+                    chunk_id,
+                    current_speaker,
+                    suggested_speaker.strip(),
+                    reason.strip() if reason else None,
+                    reporter_hash,
+                ),
             )
-            VALUES (%s, %s, %s, %s, %s, 'pending')
-            RETURNING id, status, created_at, reviewed_at
-            """,
-            (
-                chunk_id,
-                current_speaker,
-                suggested_speaker.strip(),
-                reason.strip() if reason else None,
-                reporter_hash,
-            ),
-        )
-        ins = cur.fetchone()
-        conn.commit()
+            ins = cur.fetchone()
+            conn.commit()
+        except psycopg.errors.UniqueViolation:
+            conn.rollback()
+            raise ConflictError("You already have a pending speaker suggestion for this clip.")
 
     return SpeakerCorrectionRecord(
         id=int(ins[0]),
@@ -310,23 +323,33 @@ def review_speaker_correction(
     correction_id: int,
     approve: bool,
 ) -> SpeakerCorrectionRecord:
-    """Approve (updating chunks.speaker_name atomically) or reject a speaker correction."""
+    """Atomically approve or reject a pending speaker correction (raises ConflictError if already reviewed)."""
     new_status = "approved" if approve else "rejected"
     with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT sc.id, sc.chunk_id, sc.suggested_speaker, sc.status
-            FROM speaker_corrections sc
-            WHERE sc.id = %s
+            UPDATE speaker_corrections
+            SET status = %s, reviewed_at = NOW()
+            WHERE id = %s AND status = 'pending'
+            RETURNING chunk_id, suggested_speaker
             """,
-            (correction_id,),
+            (new_status, correction_id),
         )
-        row = cur.fetchone()
-        if row is None:
-            raise LookupError(f"Correction {correction_id} not found.")
+        transitioned = cur.fetchone()
+        if transitioned is None:
+            cur.execute(
+                "SELECT status FROM speaker_corrections WHERE id = %s",
+                (correction_id,),
+            )
+            existing = cur.fetchone()
+            if existing is None:
+                raise LookupError(f"Correction {correction_id} not found.")
+            raise ConflictError(
+                f"Correction {correction_id} was already reviewed (status='{existing[0]}')."
+            )
 
-        chunk_id = int(row[1])
-        suggested_speaker = row[2]
+        chunk_id = int(transitioned[0])
+        suggested_speaker = transitioned[1]
 
         if approve:
             cur.execute(
@@ -334,14 +357,6 @@ def review_speaker_correction(
                 (suggested_speaker, chunk_id),
             )
 
-        cur.execute(
-            """
-            UPDATE speaker_corrections
-            SET status = %s, reviewed_at = NOW()
-            WHERE id = %s
-            """,
-            (new_status, correction_id),
-        )
         conn.commit()
 
         cur.execute(
@@ -399,6 +414,37 @@ class RateLimitExceeded(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+def _increment_window(
+    cur: psycopg.Cursor,
+    bucket: str,
+    client_hash: str,
+    window_type: str,
+) -> Tuple[int, int]:
+    """Atomically increment a fixed-window counter and return (new_count, retry_after_seconds)."""
+    if window_type == "15m":
+        window_expr = "date_trunc('hour', NOW()) + INTERVAL '15 minutes' * FLOOR(EXTRACT(MINUTE FROM NOW()) / 15)"
+        retry_expr = "GREATEST(30, CEIL(EXTRACT(EPOCH FROM (date_trunc('hour', NOW()) + INTERVAL '15 minutes' * (FLOOR(EXTRACT(MINUTE FROM NOW()) / 15) + 1) - NOW()))))"
+    elif window_type == "1h":
+        window_expr = "date_trunc('hour', NOW())"
+        retry_expr = "GREATEST(60, CEIL(EXTRACT(EPOCH FROM (date_trunc('hour', NOW()) + INTERVAL '1 hour' - NOW()))))"
+    else:
+        window_expr = "date_trunc('day', NOW())"
+        retry_expr = "GREATEST(60, CEIL(EXTRACT(EPOCH FROM (date_trunc('day', NOW()) + INTERVAL '1 day' - NOW()))))"
+
+    cur.execute(
+        f"""
+        INSERT INTO rate_limit_windows (bucket, client_hash, window_type, window_start, request_count)
+        VALUES (%s, %s, %s, {window_expr}, 1)
+        ON CONFLICT (bucket, client_hash, window_type, window_start)
+        DO UPDATE SET request_count = rate_limit_windows.request_count + 1
+        RETURNING request_count, {retry_expr}
+        """,
+        (bucket, client_hash, window_type),
+    )
+    row = cur.fetchone()
+    return int(row[0]), int(row[1])
+
+
 def check_and_record_rate_limit(
     pool: ConnectionPool,
     bucket: str,
@@ -407,74 +453,74 @@ def check_and_record_rate_limit(
     daily_limit: Optional[int] = None,
     global_daily_limit: Optional[int] = None,
 ) -> None:
-    """Serverless-safe sliding-window rate limit + optional global daily circuit breaker."""
+    """Atomic, TOCTOU-safe rate limiting + global daily circuit breaker in Neon."""
+    label = "AI answer" if bucket == "rag" else "clip search"
     with pool.connection() as conn, conn.cursor() as cur:
-        # Check global daily circuit breaker first (protects against distributed bot floods)
         if global_daily_limit is not None:
-            cur.execute(
-                """
-                SELECT COUNT(*)
-                FROM api_rate_limits
-                WHERE bucket = %s
-                  AND created_at >= NOW() - INTERVAL '24 hours'
-                """,
-                (bucket,),
-            )
-            global_24h = int(cur.fetchone()[0])
-            if global_24h >= global_daily_limit:
+            global_count, retry_secs = _increment_window(cur, bucket, "__global__", "24h")
+            if global_count > global_daily_limit:
+                conn.rollback()
                 raise RateLimitExceeded(
-                    "Daily AI archive capacity has been reached. Try Raw Clips mode or check back later.",
-                    retry_after_seconds=3600,
+                    "Daily archive capacity has been reached. Try Raw Clips mode or check back later.",
+                    retry_after_seconds=retry_secs,
                 )
 
-        # Check per-client 1-hour and 24-hour sliding windows in a single query
+        hourly_count, retry_1h = _increment_window(cur, bucket, client_hash, "1h")
+        if hourly_count > hourly_limit:
+            conn.rollback()
+            raise RateLimitExceeded(
+                f"Hourly {label} limit reached ({hourly_limit}/hour). Try Raw Clips mode or check back in {max(1, retry_1h // 60)} min.",
+                retry_after_seconds=retry_1h,
+            )
+
+        if daily_limit is not None:
+            daily_count, retry_24h = _increment_window(cur, bucket, client_hash, "24h")
+            if daily_count > daily_limit:
+                conn.rollback()
+                raise RateLimitExceeded(
+                    f"Daily {label} limit reached ({daily_limit}/day). Try Raw Clips mode or check back tomorrow.",
+                    retry_after_seconds=retry_24h,
+                )
+
+        # Probabilistic cleanup (1 in 50 requests) using idx_rate_limit_windows_start
+        if random.randint(1, 50) == 1:
+            cur.execute(
+                "DELETE FROM rate_limit_windows WHERE window_start < NOW() - INTERVAL '48 hours'"
+            )
+        conn.commit()
+
+
+def check_admin_auth_lockout(
+    pool: ConnectionPool,
+    client_hash: str,
+    max_failures_15m: int = 5,
+) -> None:
+    """Reject admin auth attempts if this client has exceeded the 15-minute failure cap."""
+    with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT
-                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS count_1h,
-                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours') AS count_24h,
-                MIN(created_at) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS oldest_1h
-            FROM api_rate_limits
-            WHERE bucket = %s
+            SELECT request_count
+            FROM rate_limit_windows
+            WHERE bucket = 'admin_auth'
               AND client_hash = %s
-              AND created_at >= NOW() - INTERVAL '24 hours'
+              AND window_type = '15m'
+              AND window_start = date_trunc('hour', NOW()) + INTERVAL '15 minutes' * FLOOR(EXTRACT(MINUTE FROM NOW()) / 15)
             """,
-            (bucket, client_hash),
+            (client_hash,),
         )
-        count_1h, count_24h, oldest_1h = cur.fetchone()
-        count_1h = int(count_1h or 0)
-        count_24h = int(count_24h or 0)
-
-        if count_1h >= hourly_limit:
-            retry_secs = 3600
-            if oldest_1h is not None:
-                cur.execute(
-                    "SELECT GREATEST(60, CEIL(EXTRACT(EPOCH FROM (%s + INTERVAL '1 hour' - NOW()))))",
-                    (oldest_1h,),
-                )
-                retry_secs = int(cur.fetchone()[0] or 3600)
-            label = "AI answer" if bucket == "rag" else "clip search"
+        row = cur.fetchone()
+        if row and int(row[0]) >= max_failures_15m:
             raise RateLimitExceeded(
-                f"Hourly {label} limit reached ({hourly_limit}/hour). Try Raw Clips mode or check back in {max(1, retry_secs // 60)} min.",
-                retry_after_seconds=retry_secs,
+                "Too many failed admin authentication attempts. Try again in 15 minutes.",
+                retry_after_seconds=900,
             )
 
-        if daily_limit is not None and count_24h >= daily_limit:
-            label = "AI answer" if bucket == "rag" else "clip search"
-            raise RateLimitExceeded(
-                f"Daily {label} limit reached ({daily_limit}/day). Try Raw Clips mode or check back tomorrow.",
-                retry_after_seconds=3600,
-            )
 
-        # Record this request and opportunistically prune rows older than 48 hours
-        cur.execute(
-            "INSERT INTO api_rate_limits (bucket, client_hash) VALUES (%s, %s)",
-            (bucket, client_hash),
-        )
-        cur.execute(
-            "DELETE FROM api_rate_limits WHERE created_at < NOW() - INTERVAL '48 hours'"
-        )
+def record_admin_auth_failure(pool: ConnectionPool, client_hash: str) -> int:
+    with pool.connection() as conn, conn.cursor() as cur:
+        count, _ = _increment_window(cur, "admin_auth", client_hash, "15m")
         conn.commit()
+        return count
 
 
 def record_query_log(
@@ -534,7 +580,7 @@ def get_query_analytics(pool: ConnectionPool, days: int = 7) -> AnalyticsRespons
                 COUNT(*) FILTER (WHERE status_code >= 400) AS errors_window,
                 COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms
             FROM query_logs
-            WHERE created_at >= NOW() - (%s || ' days')::INTERVAL
+            WHERE created_at >= NOW() - make_interval(days => %s)
             """,
             (days,),
         )
@@ -551,7 +597,7 @@ def get_query_analytics(pool: ConnectionPool, days: int = 7) -> AnalyticsRespons
                 COUNT(*) FILTER (WHERE status_code >= 400) AS error_count,
                 COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms
             FROM query_logs
-            WHERE created_at >= NOW() - (%s || ' days')::INTERVAL
+            WHERE created_at >= NOW() - make_interval(days => %s)
             GROUP BY DATE_TRUNC('day', created_at)
             ORDER BY DATE_TRUNC('day', created_at) DESC
             """,

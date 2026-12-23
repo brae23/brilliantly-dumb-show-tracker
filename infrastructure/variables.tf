@@ -11,7 +11,7 @@ variable "environment" {
 }
 
 variable "aws_region" {
-  description = "AWS region for ECR, Lambda, and S3."
+  description = "AWS region for ECR, Lambda, SSM, and S3."
   type        = string
   default     = "us-east-2"
 }
@@ -23,7 +23,7 @@ variable "query_api_image_tag" {
 }
 
 variable "query_api_memory" {
-  description = "Lambda memory allocation in MB (512 MB gives fast cold starts & low cost)."
+  description = "Lambda memory allocation in MB."
   type        = number
   default     = 512
 }
@@ -34,26 +34,51 @@ variable "query_api_timeout" {
   default     = 60
 }
 
-variable "database_url" {
-  description = "Neon PostgreSQL pooled DATABASE_URL."
-  type        = string
-  sensitive   = true
+variable "query_api_reserved_concurrency" {
+  description = "Hard cap on concurrent Lambda executions to protect Neon & OpenAI from floods."
+  type        = number
+  default     = 10
 }
 
-variable "openai_api_key" {
-  description = "OpenAI API key for embeddings and gpt-4o-mini RAG answers."
+variable "origin_verify_secret" {
+  description = "High-entropy shared header value injected by CloudFront (X-Origin-Verify) and verified by Lambda via SSM. Leave empty only during initial dev testing."
   type        = string
   sensitive   = true
+  default     = ""
 }
 
-variable "admin_api_key" {
-  description = "Admin key guarding /admin/corrections and PATCH /chunks/{id}/speaker."
-  type        = string
-  sensitive   = true
+variable "max_answer_tokens" {
+  type    = number
+  default = 350
+}
+
+variable "rag_rate_limit_hourly" {
+  type    = number
+  default = 10
+}
+
+variable "rag_rate_limit_daily" {
+  type    = number
+  default = 30
+}
+
+variable "rag_global_daily_limit" {
+  type    = number
+  default = 1000
+}
+
+variable "search_rate_limit_hourly" {
+  type    = number
+  default = 60
+}
+
+variable "search_global_daily_limit" {
+  type    = number
+  default = 5000
 }
 
 variable "extra_cors_origins" {
-  description = "Additional CORS origins allowed by query_api (CloudFront URL is added automatically)."
+  description = "Additional CORS origins allowed by query_api (empty in prod because CloudFront serves /api/* same-origin)."
   type        = list(string)
-  default     = ["http://localhost:4321"]
+  default     = []
 }

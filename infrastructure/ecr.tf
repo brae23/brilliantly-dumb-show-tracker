@@ -1,7 +1,7 @@
 resource "aws_ecr_repository" "query_api" {
   name                 = "${var.project_name}-${var.environment}-query-api"
   image_tag_mutability = "MUTABLE"
-  force_delete         = true
+  force_delete         = false
 
   image_scanning_configuration {
     scan_on_push = true
