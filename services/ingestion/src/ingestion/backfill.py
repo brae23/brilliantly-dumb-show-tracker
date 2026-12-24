@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import time
 from typing import Any, Dict, List, Optional
@@ -274,6 +275,32 @@ def _wait_for_battery_if_low(
             time.sleep(1)
 
 
+def _wait_for_internet(host: str = "www.youtube.com", port: int = 443, poll_seconds: int = 30) -> bool:
+    """Block until DNS/internet is reachable again (returns False if user requested pause)."""
+    try:
+        socket.getaddrinfo(host, port)
+        return True
+    except OSError:
+        pass
+
+    print(
+        f"\n  [NETWORK GUARD] Internet/DNS unreachable ({host}). "
+        "Pausing backfill until connection returns (Ctrl+C to exit cleanly)..."
+    )
+    while not _PAUSE_REQUESTED:
+        try:
+            socket.getaddrinfo(host, port)
+            print("\n  [NETWORK GUARD] Internet connection restored! Resuming backfill.")
+            return True
+        except OSError:
+            print("    waiting for internet connection...", end="\r", flush=True)
+            for _ in range(poll_seconds):
+                if _PAUSE_REQUESTED:
+                    return False
+                time.sleep(1)
+    return False
+
+
 def _interruptible_cooldown(seconds: int) -> None:
     if seconds <= 0 or _PAUSE_REQUESTED:
         return
@@ -389,6 +416,18 @@ def main() -> None:
         help="Only build/update the episode manifest and exit without transcribing",
     )
     parser.add_argument(
+        "--cookies",
+        type=Path,
+        default=None,
+        help="Path to a Netscape-format cookies.txt file for authenticated YouTube downloads",
+    )
+    parser.add_argument(
+        "--cookies-from-browser",
+        type=str,
+        default=None,
+        help="Browser name to load YouTube cookies from (e.g., firefox, edge, chrome)",
+    )
+    parser.add_argument(
         "--status",
         action="store_true",
         help="Print current backfill progress summary and exit",
@@ -466,6 +505,7 @@ def main() -> None:
     min_rank = CONFIDENCE_RANK[args.min_confidence]
     processed_this_session = 0
 
+    consecutive_bot_errors = 0
     for idx, ep in enumerate(manifest, start=1):
         if _PAUSE_REQUESTED:
             break
@@ -487,6 +527,8 @@ def main() -> None:
         _wait_for_battery_if_low(args.min_battery, args.resume_battery)
         if _PAUSE_REQUESTED:
             break
+        if not _wait_for_internet():
+            break
 
         ep_started = time.perf_counter()
         bat_pct = _get_battery_percent()
@@ -498,7 +540,12 @@ def main() -> None:
             transcript_path = _find_existing_transcript(ep_id, output_dir)
             if transcript_path is None:
                 print("  [1/4] Downloading audio...")
-                audio_path = download_video(ep_url, output_dir)
+                audio_path = download_video(
+                    ep_url,
+                    output_dir,
+                    cookies_file=args.cookies,
+                    cookies_from_browser=args.cookies_from_browser,
+                )
 
                 if _PAUSE_REQUESTED:
                     print("  [Paused before GPU transcription]")
@@ -604,6 +651,7 @@ def main() -> None:
             }
             _save_json_atomic(state_path, state)
             processed_this_session += 1
+            consecutive_bot_errors = 0
             print(f"  Completed {ep_id} in {elapsed / 60.0:.1f} min.")
             print_progress_report(manifest, state)
 
@@ -626,7 +674,24 @@ def main() -> None:
                 "updated_at": _utc_now(),
             }
             _save_json_atomic(state_path, state)
-            print(f"  [ERROR] Episode {ep_id} failed: {exc} (saved to state; continuing)")
+            err_lower = str(exc).lower()
+            if "sign in to confirm" in err_lower or "not a bot" in err_lower:
+                consecutive_bot_errors += 1
+                print(
+                    f"  [ERROR] Episode {ep_id} hit YouTube bot check "
+                    f"({consecutive_bot_errors}/3 consecutive)."
+                )
+                if consecutive_bot_errors >= 3:
+                    print(
+                        "\n[RATE LIMIT GUARD] 3 consecutive YouTube sign-in / bot-check errors.\n"
+                        "  Pausing cleanly so remaining episodes aren't marked failed.\n"
+                        "  Resume later with --retry-failed, or pass --cookies <path-to-cookies.txt> "
+                        "(or --cookies-from-browser firefox) with --cooldown-seconds 30."
+                    )
+                    break
+            else:
+                consecutive_bot_errors = 0
+                print(f"  [ERROR] Episode {ep_id} failed: {exc} (saved to state; continuing)")
 
     print("\nSession ended cleanly. Final progress:")
     print_progress_report(manifest, state)

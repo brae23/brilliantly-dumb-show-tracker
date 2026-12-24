@@ -1,24 +1,32 @@
 from pathlib import Path
 import re
+from typing import Optional
 
 import yt_dlp
 
 _VALID_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
 
 
-def download_video(url: str, output_dir: Path) -> Path:
+def download_video(
+    url: str,
+    output_dir: Path,
+    cookies_file: Optional[Path] = None,
+    cookies_from_browser: Optional[str] = None,
+) -> Path:
     """
     Download the video from the given URL and save it to the specified output directory.
 
     Args:
         url (str): The URL of the video to download.
         output_dir (Path): The directory where the downloaded video will be saved.
+        cookies_file (Optional[Path]): Path to a Netscape-format cookies.txt file for YouTube auth.
+        cookies_from_browser (Optional[str]): Browser name (e.g. 'firefox', 'edge', 'chrome') for yt-dlp cookies.
 
     Returns:
         Path: The path to the downloaded video file.
     """
     resolved_dir = output_dir.resolve()
-    ydl_opts = {
+    ydl_opts: dict = {
         'format': 'bestaudio/best',
         'outtmpl': str(resolved_dir / '%(id)s.%(ext)s'),
         'js_runtimes': {'deno': {}, 'node': {}},
@@ -29,6 +37,13 @@ def download_video(url: str, output_dir: Path) -> Path:
             'preferredquality': '128',
         }],
     }
+    if cookies_file is not None:
+        resolved_cookies = cookies_file.resolve()
+        if not resolved_cookies.is_file():
+            raise FileNotFoundError(f"Cookies file not found: {resolved_cookies}")
+        ydl_opts['cookiefile'] = str(resolved_cookies)
+    elif cookies_from_browser:
+        ydl_opts['cookiesfrombrowser'] = (cookies_from_browser.strip(),)
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info_dict = ydl.extract_info(url, download=True)
 
