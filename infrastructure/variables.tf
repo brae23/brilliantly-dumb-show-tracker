@@ -41,9 +41,9 @@ variable "query_api_reserved_concurrency" {
 }
 
 variable "neon_auth_base_url" {
-  description = "Neon Auth (Managed Better Auth) base URL for JWT verification (public URL, not secret)."
+  description = "Neon Auth (Managed Better Auth) base URL for JWT verification (set in terraform.tfvars)."
   type        = string
-  default     = "https://ep-red-bird-bd3qkkl6.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth"
+  default     = ""
 }
 
 variable "max_answer_tokens" {

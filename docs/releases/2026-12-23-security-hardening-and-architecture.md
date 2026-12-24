@@ -74,7 +74,7 @@ This release hardens the production attack surface across the FastAPI backend, A
 Before running `terraform apply` for production:
 
 1. **Database Migration:** Apply `services/ingestion/sql/006_security_hardening.sql` (already applied to Neon `main` branch; also wired into `uv run load-db --init-schema`).
-2. **AWS SSM Parameter Store:** Populate the 5 `SecureString` parameters under `/bds-rag/prod/` (`database-url`, `openai-api-key`, `admin-api-key`, `origin-verify-secret`, `ip-hash-secret`) using the commands in [`infrastructure/README.md`](../../infrastructure/README.md).
+2. **AWS SSM Parameter Store:** Populate the runtime `SecureString` parameters under `/bds-rag/prod/` (`database-url`, `openai-api-key`, `origin-verify-secret`, `ip-hash-secret`).
 3. **Update Local `infrastructure/terraform.tfvars`:** Remove the deprecated plaintext variables (`database_url`, `openai_api_key`, `admin_api_key`) and set `origin_verify_secret` to match `/bds-rag/prod/origin-verify-secret`.
 4. **Admin UI Workflow:** Note that `/admin` no longer persists `X-Admin-Key` in `sessionStorage`; re-enter the key when opening a new tab or refreshing.
 5. **Credential Hygiene:** Rotate the Neon database password before public launch if it was ever exposed in local logs.

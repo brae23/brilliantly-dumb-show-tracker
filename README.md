@@ -175,7 +175,7 @@ uv run backfill --max-episodes 5 --batch-size 8 --cooldown-seconds 30
 
 ## Production Deployment & Releases
 
-Backend deployment (SSM Parameter Store secrets, ECR, and AWS Lambda `RESPONSE_STREAM` Function URL) is managed via Terraform in [`infrastructure/`](infrastructure/), and the Astro frontend + `/api/*` edge proxy deploys automatically via **Cloudflare Pages**. See [`infrastructure/README.md`](infrastructure/README.md) for the step-by-step deployment guide.
+Backend deployment (SSM Parameter Store secrets, ECR, and AWS Lambda `RESPONSE_STREAM` Function URL) is managed via Terraform in [`infrastructure/`](infrastructure/), and the Astro frontend + `/api/*` edge proxy deploys automatically via **Cloudflare Pages**.
 
 Recent release notes:
 * [2026-12-23 — Security Hardening & Clean Architecture Refactor](docs/releases/2026-12-23-security-hardening-and-architecture.md)
