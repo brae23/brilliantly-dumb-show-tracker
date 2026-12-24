@@ -8,9 +8,11 @@ from fastapi import Depends, Header, HTTPException, Request
 from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
+from query_api.auth import AuthenticatedUser, NeonAuthVerifier
 from query_api.config import Settings
 from query_api.exceptions import RateLimitExceeded
 from query_api.logging_utils import log_json
+from query_api.repositories.auth_repo import get_user_ban_status, is_user_admin
 from query_api.repositories.rate_limit_repo import (
     check_admin_auth_lockout,
     check_and_record_rate_limit,
@@ -53,6 +55,14 @@ def get_openai_client(request: Request) -> OpenAI:
     return client
 
 
+def _hmac_key(secret: str, value: str) -> str:
+    return hmac.new(
+        secret.encode("utf-8"),
+        value.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+
+
 def get_client_hash(
     request: Request,
     settings: Settings = Depends(get_settings),
@@ -61,33 +71,76 @@ def get_client_hash(
         request,
         behind_trusted_proxy=bool(settings.origin_verify_secret),
     )
-    return hmac.new(
-        settings.ip_hash_secret.encode("utf-8"),
-        client_ip.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()[:32]
+    return _hmac_key(settings.ip_hash_secret, client_ip)
 
 
-def _is_valid_admin(settings: Settings, x_admin_key: Optional[str]) -> bool:
-    return bool(
-        settings.admin_api_key
-        and x_admin_key
-        and hmac.compare_digest(x_admin_key.strip(), settings.admin_api_key)
-    )
+def require_user(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    settings: Settings = Depends(get_settings),
+) -> Optional[AuthenticatedUser]:
+    """Enforce Neon Auth JWT authentication when REQUIRE_AUTH is enabled.
+    Returns AuthenticatedUser (or None when auth is disabled in local dev)."""
+    if not settings.require_auth:
+        return None
+
+    verifier: Optional[NeonAuthVerifier] = getattr(request.app.state, "auth_verifier", None)
+    if verifier is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication is enabled but NEON_AUTH_BASE_URL is not configured.",
+        )
+
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in with Google or GitHub to search the archive.",
+        )
+
+    token = authorization[7:].strip()
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in with Google or GitHub to search the archive.",
+        )
+    return verifier.verify_token(token)
+
+
+def get_rate_limit_subject(
+    user: Optional[AuthenticatedUser] = Depends(require_user),
+    settings: Settings = Depends(get_settings),
+    client_hash: str = Depends(get_client_hash),
+) -> str:
+    """Rate-limit by authenticated user ID when signed in, falling back to IP hash."""
+    if user is not None:
+        return _hmac_key(settings.ip_hash_secret, f"user:{user.user_id}")
+    return client_hash
+
+
+def get_is_admin(
+    user: Optional[AuthenticatedUser] = Depends(require_user),
+    pool: ConnectionPool = Depends(get_pool),
+) -> bool:
+    """Return True iff the authenticated user has role='admin' in neon_auth."user"."""
+    if user is None:
+        return False
+    return is_user_admin(pool, user.user_id)
 
 
 def require_admin(
     request: Request,
-    x_admin_key: Optional[str] = Header(default=None),
+    user: Optional[AuthenticatedUser] = Depends(require_user),
     settings: Settings = Depends(get_settings),
     pool: ConnectionPool = Depends(get_pool),
     client_hash: str = Depends(get_client_hash),
-) -> None:
-    if not settings.admin_api_key:
+) -> AuthenticatedUser:
+    """Restrict /admin/* endpoints to verified Neon Auth users with role='admin' in Postgres."""
+    if user is None:
         raise HTTPException(
-            status_code=503,
-            detail="ADMIN_API_KEY is not configured on the server.",
+            status_code=401,
+            detail="Admin access requires signing in with an authorized account.",
         )
+
     try:
         check_admin_auth_lockout(
             pool,
@@ -98,33 +151,54 @@ def require_admin(
         log_json("ERROR", "admin_auth_locked_out", path=request.url.path, client_hash=client_hash)
         raise
 
-    if not _is_valid_admin(settings, x_admin_key):
+    if not is_user_admin(pool, user.user_id):
         failures = record_admin_auth_failure(pool, client_hash)
         log_json(
             "ERROR",
-            "admin_auth_failed",
+            "admin_access_denied",
             path=request.url.path,
+            user_id=user.user_id,
             client_hash=client_hash,
             failures_15m=failures,
         )
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key.")
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return user
+
+
+def get_ban_status(
+    user: Optional[AuthenticatedUser] = Depends(require_user),
+    pool: ConnectionPool = Depends(get_pool),
+) -> tuple[bool, Optional[str]]:
+    """Return (is_banned, ban_reason) for the authenticated user."""
+    if user is None:
+        return False, None
+    return get_user_ban_status(pool, user.user_id)
+
+
+def require_not_banned(
+    ban_status: tuple[bool, Optional[str]] = Depends(get_ban_status),
+) -> None:
+    """Block banned users with 403 Forbidden and their custom suspension message."""
+    is_banned, ban_reason = ban_status
+    if is_banned:
+        msg = (
+            f"Your account has been suspended: {ban_reason}"
+            if ban_reason
+            else "Your account has been suspended by an administrator."
+        )
+        raise HTTPException(status_code=403, detail=msg)
 
 
 def enforce_rag_rate_limit(
-    request: Request,
-    x_admin_key: Optional[str] = Header(default=None),
+    _: None = Depends(require_not_banned),
     settings: Settings = Depends(get_settings),
     pool: ConnectionPool = Depends(get_pool),
-    client_hash: str = Depends(get_client_hash),
+    subject_hash: str = Depends(get_rate_limit_subject),
 ) -> None:
-    if x_admin_key:
-        if _is_valid_admin(settings, x_admin_key):
-            return
-        log_json("ERROR", "invalid_admin_key_on_public_route", path=request.url.path, client_hash=client_hash)
     check_and_record_rate_limit(
         pool=pool,
         bucket="rag",
-        client_hash=client_hash,
+        client_hash=subject_hash,
         hourly_limit=settings.rag_rate_limit_hourly,
         daily_limit=settings.rag_rate_limit_daily,
         global_daily_limit=settings.rag_global_daily_limit,
@@ -132,20 +206,15 @@ def enforce_rag_rate_limit(
 
 
 def enforce_search_rate_limit(
-    request: Request,
-    x_admin_key: Optional[str] = Header(default=None),
+    _: None = Depends(require_not_banned),
     settings: Settings = Depends(get_settings),
     pool: ConnectionPool = Depends(get_pool),
-    client_hash: str = Depends(get_client_hash),
+    subject_hash: str = Depends(get_rate_limit_subject),
 ) -> None:
-    if x_admin_key:
-        if _is_valid_admin(settings, x_admin_key):
-            return
-        log_json("ERROR", "invalid_admin_key_on_public_route", path=request.url.path, client_hash=client_hash)
     check_and_record_rate_limit(
         pool=pool,
         bucket="search",
-        client_hash=client_hash,
+        client_hash=subject_hash,
         hourly_limit=settings.search_rate_limit_hourly,
         global_daily_limit=settings.search_global_daily_limit,
     )

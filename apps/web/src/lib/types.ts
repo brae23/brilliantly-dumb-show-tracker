@@ -59,9 +59,33 @@ export interface QueryLogEntry {
   episode_filter: string | null;
   result_count: number;
   latency_ms: number;
+  ttft_ms: number | null;
   status_code: number;
   error_message: string | null;
+  user_id: string | null;
+  user_name: string | null;
+  user_email: string | null;
+  user_role: string | null;
+  user_banned: boolean;
+  client_ip: string | null;
+  client_country: string | null;
+  user_agent: string | null;
   created_at: string;
+}
+
+export interface AdminUserProfile {
+  id: string;
+  name: string | null;
+  email: string | null;
+  role: string;
+  banned: boolean;
+  ban_reason: string | null;
+  created_at: string | null;
+  total_queries: number;
+  queries_last_24h: number;
+  last_query_at: string | null;
+  last_ip: string | null;
+  last_country: string | null;
 }
 
 export interface AnalyticsResponse {
@@ -73,6 +97,7 @@ export interface AnalyticsResponse {
   search_queries_window: number;
   error_count_window: number;
   avg_latency_ms_window: number;
+  avg_ttft_ms_window: number | null;
   daily: DailyQueryStat[];
   recent_queries: QueryLogEntry[];
   recent_errors: QueryLogEntry[];

@@ -64,6 +64,8 @@ resource "aws_lambda_function" "query_api" {
     variables = {
       ENVIRONMENT               = var.environment
       SSM_PARAM_PREFIX          = local.ssm_param_prefix
+      NEON_AUTH_BASE_URL        = var.neon_auth_base_url
+      REQUIRE_AUTH              = var.neon_auth_base_url != "" ? "true" : "false"
       EMBEDDING_MODEL           = "text-embedding-3-small"
       CHAT_MODEL                = "gpt-4o-mini"
       MAX_ANSWER_TOKENS         = tostring(var.max_answer_tokens)

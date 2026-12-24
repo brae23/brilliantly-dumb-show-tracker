@@ -1,10 +1,14 @@
 """OpenAI embedding and RAG answer generation for podcast transcript search."""
 
-from typing import Iterator, List
+from collections import OrderedDict
+from typing import Iterator, List, Tuple
 
 from openai import OpenAI
 
 from query_api.schemas import ChunkResult
+
+_EMBEDDING_CACHE: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
+_EMBEDDING_CACHE_MAX = 256
 
 RAG_SYSTEM_PROMPT = """You are the AI archive assistant for "The Brilliantly Dumb Show" podcast.
 Answer the user's question using ONLY the provided transcript excerpts inside <transcript_excerpts>.
@@ -28,19 +32,28 @@ def _format_timestamp(seconds: float) -> str:
 
 
 def embed_query(client: OpenAI, query: str, model: str) -> List[float]:
+    cache_key = (model, query.strip().lower())
+    cached = _EMBEDDING_CACHE.get(cache_key)
+    if cached is not None:
+        _EMBEDDING_CACHE.move_to_end(cache_key)
+        return cached
+
     response = client.embeddings.create(model=model, input=query)
-    return response.data[0].embedding
+    vec = response.data[0].embedding
+    _EMBEDDING_CACHE[cache_key] = vec
+    if len(_EMBEDDING_CACHE) > _EMBEDDING_CACHE_MAX:
+        _EMBEDDING_CACHE.popitem(last=False)
+    return vec
 
 
 def _build_rag_user_prompt(query: str, sources: List[ChunkResult]) -> str:
     context_blocks = []
     for idx, chunk in enumerate(sources, start=1):
         ts = _format_timestamp(chunk.start_time)
-        url = chunk.youtube_timestamp_url or ""
         ep_label = chunk.episode_title or chunk.episode_id
         context_blocks.append(
             f"[{idx}] Episode: {ep_label} | Speaker: {chunk.speaker_name} | "
-            f"Time: {ts} | Similarity: {chunk.similarity:.2f} | URL: {url}\n"
+            f"Time: {ts} | Similarity: {chunk.similarity:.2f}\n"
             f"{chunk.text_content}"
         )
 

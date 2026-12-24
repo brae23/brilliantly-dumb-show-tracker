@@ -112,3 +112,34 @@ def record_admin_auth_failure(pool: ConnectionPool, client_hash: str) -> int:
         count, _ = _increment_window(cur, "admin_auth", client_hash, "15m")
         conn.commit()
         return count
+
+
+def get_user_quota_usage(pool: ConnectionPool, client_hash: str) -> Tuple[int, int, int]:
+    """Return (rag_hourly_used, rag_daily_used, search_hourly_used) for the current windows."""
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT bucket, window_type, request_count
+            FROM rate_limit_windows
+            WHERE client_hash = %s
+              AND (
+                (bucket = 'rag' AND window_type = '1h' AND window_start = date_trunc('hour', NOW()))
+                OR (bucket = 'rag' AND window_type = '24h' AND window_start = date_trunc('day', NOW()))
+                OR (bucket = 'search' AND window_type = '1h' AND window_start = date_trunc('hour', NOW()))
+              )
+            """,
+            (client_hash,),
+        )
+        rows = cur.fetchall()
+
+    rag_1h = 0
+    rag_24h = 0
+    search_1h = 0
+    for bucket, window_type, count in rows:
+        if bucket == "rag" and window_type == "1h":
+            rag_1h = int(count)
+        elif bucket == "rag" and window_type == "24h":
+            rag_24h = int(count)
+        elif bucket == "search" and window_type == "1h":
+            search_1h = int(count)
+    return rag_1h, rag_24h, search_1h

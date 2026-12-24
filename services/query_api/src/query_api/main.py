@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from openai import OpenAI
 import uvicorn
 
+from query_api.auth import NeonAuthVerifier
 from query_api.config import Settings, get_cors_origins, load_settings
 from query_api.db import create_pool
 from query_api.exceptions import register_exception_handlers
@@ -28,6 +29,11 @@ async def lifespan(app: FastAPI):
     app.state.pool = create_pool(settings.database_url)
     app.state.openai = (
         OpenAI(api_key=settings.openai_api_key) if settings.openai_api_key else None
+    )
+    app.state.auth_verifier = (
+        NeonAuthVerifier(settings.neon_auth_base_url, settings.neon_auth_jwks_url)
+        if settings.neon_auth_base_url and settings.neon_auth_jwks_url
+        else None
     )
     try:
         yield
@@ -63,7 +69,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             allow_origins=cors_origins,
             allow_credentials=False,
             allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-            allow_headers=["Content-Type", "Accept", "X-Admin-Key"],
+            allow_headers=["Content-Type", "Accept", "Authorization"],
         )
 
     @app.middleware("http")

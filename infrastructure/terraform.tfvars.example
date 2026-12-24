@@ -6,6 +6,9 @@ query_api_memory               = 512
 query_api_timeout              = 60
 query_api_reserved_concurrency = 10
 
+# Neon Auth (Managed Better Auth) base URL for JWT verification (public URL, not secret)
+neon_auth_base_url = "https://ep-red-bird-bd3qkkl6.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth"
+
 # Rate limits & token caps
 max_answer_tokens         = 350
 rag_rate_limit_hourly     = 10

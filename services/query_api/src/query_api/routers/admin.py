@@ -7,6 +7,7 @@ from psycopg_pool import ConnectionPool
 
 from query_api.dependencies import get_pool, require_admin
 from query_api.repositories.analytics_repo import get_query_analytics
+from query_api.repositories.auth_repo import get_user_profile, set_user_ban_status
 from query_api.repositories.chunk_repo import update_chunk_speaker
 from query_api.repositories.correction_repo import (
     list_speaker_corrections,
@@ -14,7 +15,9 @@ from query_api.repositories.correction_repo import (
 )
 from query_api.schemas import (
     AdminSpeakerUpdateRequest,
+    AdminUserProfile,
     AnalyticsResponse,
+    BanUserRequest,
     SpeakerCorrectionRecord,
     SpeakerUpdateResponse,
 )
@@ -71,3 +74,38 @@ def admin_analytics(
     pool: ConnectionPool = Depends(get_pool),
 ) -> AnalyticsResponse:
     return get_query_analytics(pool=pool, days=max(1, min(days, 90)))
+
+
+@router.get("/admin/users/{user_id}", response_model=AdminUserProfile)
+def admin_get_user(
+    user_id: str,
+    pool: ConnectionPool = Depends(get_pool),
+) -> AdminUserProfile:
+    return get_user_profile(pool=pool, user_id=user_id)
+
+
+@router.post("/admin/users/{user_id}/ban", response_model=AdminUserProfile)
+def admin_ban_user(
+    user_id: str,
+    payload: BanUserRequest,
+    pool: ConnectionPool = Depends(get_pool),
+) -> AdminUserProfile:
+    return set_user_ban_status(
+        pool=pool,
+        user_id=user_id,
+        banned=True,
+        ban_reason=payload.reason,
+    )
+
+
+@router.post("/admin/users/{user_id}/unban", response_model=AdminUserProfile)
+def admin_unban_user(
+    user_id: str,
+    pool: ConnectionPool = Depends(get_pool),
+) -> AdminUserProfile:
+    return set_user_ban_status(
+        pool=pool,
+        user_id=user_id,
+        banned=False,
+        ban_reason=None,
+    )

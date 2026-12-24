@@ -12,7 +12,12 @@ interface Env {
   ORIGIN_VERIFY_SECRET?: string;
 }
 
-const FORWARDED_REQ_HEADERS = ["content-type", "accept", "x-admin-key"] as const;
+const FORWARDED_REQ_HEADERS = [
+  "content-type",
+  "accept",
+  "authorization",
+  "user-agent",
+] as const;
 const FORWARDED_RES_HEADERS = [
   "content-type",
   "cache-control",
@@ -59,6 +64,10 @@ export const onRequest = async (context: {
   const clientIp = request.headers.get("cf-connecting-ip");
   if (clientIp) {
     headers.set("cf-connecting-ip", clientIp);
+  }
+  const clientCountry = request.headers.get("cf-ipcountry");
+  if (clientCountry) {
+    headers.set("cf-ipcountry", clientCountry);
   }
 
   const method = request.method.toUpperCase();

@@ -127,8 +127,17 @@ class QueryLogEntry(BaseModel):
     episode_filter: Optional[str] = None
     result_count: int
     latency_ms: int
+    ttft_ms: Optional[int] = None
     status_code: int
     error_message: Optional[str] = None
+    user_id: Optional[str] = None
+    user_name: Optional[str] = None
+    user_email: Optional[str] = None
+    user_role: Optional[str] = None
+    user_banned: bool = False
+    client_ip: Optional[str] = None
+    client_country: Optional[str] = None
+    user_agent: Optional[str] = None
     created_at: datetime
 
 
@@ -141,6 +150,41 @@ class AnalyticsResponse(BaseModel):
     search_queries_window: int
     error_count_window: int
     avg_latency_ms_window: int
+    avg_ttft_ms_window: Optional[int] = None
     daily: List[DailyQueryStat]
     recent_queries: List[QueryLogEntry]
     recent_errors: List[QueryLogEntry]
+
+
+class QuotaResponse(BaseModel):
+    is_admin: bool = False
+    is_banned: bool = False
+    ban_reason: Optional[str] = None
+    rag_hourly_used: int
+    rag_hourly_limit: int
+    rag_hourly_remaining: int
+    rag_daily_used: int
+    rag_daily_limit: int
+    rag_daily_remaining: int
+    search_hourly_used: int
+    search_hourly_limit: int
+    search_hourly_remaining: int
+
+
+class BanUserRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class AdminUserProfile(BaseModel):
+    id: str
+    name: Optional[str] = None
+    email: Optional[str] = None
+    role: str
+    banned: bool
+    ban_reason: Optional[str] = None
+    created_at: Optional[datetime] = None
+    total_queries: int = 0
+    queries_last_24h: int = 0
+    last_query_at: Optional[datetime] = None
+    last_ip: Optional[str] = None
+    last_country: Optional[str] = None

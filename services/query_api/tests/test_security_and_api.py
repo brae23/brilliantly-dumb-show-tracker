@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 import pytest
 
+from query_api.auth import AuthenticatedUser
 from query_api.config import Settings
 from query_api.dependencies import (
     enforce_rag_rate_limit,
@@ -12,6 +13,7 @@ from query_api.dependencies import (
     get_client_hash,
     get_openai_client,
     get_pool,
+    get_rate_limit_subject,
     get_settings,
     require_admin,
 )
@@ -26,9 +28,11 @@ def _make_settings(**overrides) -> Settings:
         environment="prod",
         database_url="postgresql://fake",
         openai_api_key="sk-fake",
-        admin_api_key="super-secret-admin",
         origin_verify_secret="cf-origin-secret",
         ip_hash_secret="hmac-pepper-secret",
+        neon_auth_base_url="",
+        neon_auth_jwks_url="",
+        require_auth=False,
         embedding_model="text-embedding-3-small",
         chat_model="gpt-4o-mini",
         max_answer_tokens=350,
@@ -161,7 +165,7 @@ def test_sse_stream_sanitizes_internal_errors(monkeypatch):
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_pool] = lambda: object()
     app.dependency_overrides[get_openai_client] = lambda: object()
-    app.dependency_overrides[get_client_hash] = lambda: "test-hash"
+    app.dependency_overrides[get_rate_limit_subject] = lambda: "test-hash"
     app.dependency_overrides[enforce_rag_rate_limit] = lambda: None
 
     monkeypatch.setattr("query_api.routers.rag.embed_query", lambda *a, **k: [0.1] * 1536)
@@ -181,3 +185,130 @@ def test_sse_stream_sanitizes_internal_errors(monkeypatch):
     assert "event: error" in body
     assert "Stream interrupted due to an internal error." in body
     assert "psycopg secret connection string" not in body
+
+
+def test_require_auth_blocks_unauthenticated_and_rate_limits_by_user(monkeypatch):
+    settings = _make_settings(
+        origin_verify_secret="",
+        neon_auth_base_url="https://example.neonauth.aws.neon.tech/neondb/auth",
+        neon_auth_jwks_url="https://example.neonauth.aws.neon.tech/neondb/auth/.well-known/jwks.json",
+        require_auth=True,
+    )
+    app = create_app(settings=settings)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_pool] = lambda: object()
+    app.dependency_overrides[get_openai_client] = lambda: object()
+
+    class _FakeVerifier:
+        def verify_token(self, token: str) -> AuthenticatedUser:
+            if token == "valid-jwt":
+                return AuthenticatedUser(user_id="usr_123", email="fan@example.com")
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=401, detail="Invalid token")
+
+    app.state.auth_verifier = _FakeVerifier()
+
+    recorded_subjects = []
+
+    def _capture_rate_limit(**kwargs):
+        recorded_subjects.append(kwargs["client_hash"])
+
+    monkeypatch.setattr("query_api.dependencies.check_and_record_rate_limit", _capture_rate_limit)
+    monkeypatch.setattr(
+        "query_api.dependencies.get_user_ban_status",
+        lambda _pool, uid: (True, "Automated scraping") if uid == "usr_banned" else (False, None),
+    )
+    monkeypatch.setattr("query_api.routers.rag.embed_query", lambda *a, **k: [0.1] * 1536)
+    monkeypatch.setattr("query_api.routers.rag.search_similar_chunks", lambda *a, **k: [])
+    monkeypatch.setattr("query_api.routers.rag._safe_record_query", lambda *a, **k: None)
+
+    client = TestClient(app)
+
+    # Missing Bearer token -> 401 on search, query, stream, and suggest-speaker
+    assert client.post("/search", json={"query": "hello"}).status_code == 401
+    assert client.post("/query", json={"query": "hello"}).status_code == 401
+    assert client.post("/query/stream", json={"query": "hello"}).status_code == 401
+    assert (
+        client.post("/chunks/1/suggest-speaker", json={"suggested_speaker": "Bob"}).status_code
+        == 401
+    )
+
+    # Invalid Bearer token -> 401
+    assert (
+        client.post(
+            "/search",
+            json={"query": "hello"},
+            headers={"Authorization": "Bearer bad-jwt"},
+        ).status_code
+        == 401
+    )
+
+    # Valid Bearer token -> 200 and rate-limited by user ID hash (not IP)
+    resp = client.post(
+        "/search",
+        json={"query": "hello"},
+        headers={"Authorization": "Bearer valid-jwt"},
+    )
+    assert resp.status_code == 200
+    assert len(recorded_subjects) == 1
+    assert recorded_subjects[0] != ""
+
+    # GET /me/quota returns remaining counts + is_admin + is_banned for the authenticated user
+    monkeypatch.setattr("query_api.routers.rag.get_user_quota_usage", lambda *_a, **_k: (2, 7, 5))
+    monkeypatch.setattr("query_api.dependencies.is_user_admin", lambda _pool, uid: uid == "usr_admin")
+    monkeypatch.setattr(
+        "query_api.dependencies.get_user_ban_status",
+        lambda _pool, uid: (True, "Automated scraping") if uid == "usr_banned" else (False, None),
+    )
+    assert client.get("/me/quota").status_code == 401
+    quota_resp = client.get("/me/quota", headers={"Authorization": "Bearer valid-jwt"})
+    assert quota_resp.status_code == 200
+    qdata = quota_resp.json()
+    assert qdata["is_admin"] is False
+    assert qdata["is_banned"] is False
+    assert qdata["rag_daily_limit"] == 30
+    assert qdata["rag_daily_remaining"] == 23
+    assert qdata["rag_hourly_remaining"] == 8
+    assert qdata["search_hourly_remaining"] == 55
+
+    # Banned user sees ban_reason on /me/quota and gets 403 on /search
+    class _BannedVerifier:
+        def verify_token(self, token: str) -> AuthenticatedUser:
+            return AuthenticatedUser(user_id="usr_banned", email="bot@example.com")
+
+    app.state.auth_verifier = _BannedVerifier()
+    banned_quota = client.get("/me/quota", headers={"Authorization": "Bearer banned-jwt"}).json()
+    assert banned_quota["is_banned"] is True
+    assert banned_quota["ban_reason"] == "Automated scraping"
+    banned_search = client.post(
+        "/search",
+        json={"query": "hello"},
+        headers={"Authorization": "Bearer banned-jwt"},
+    )
+    assert banned_search.status_code == 403
+    assert "Automated scraping" in banned_search.json()["detail"]
+
+    # Restore non-admin verifier for admin RBAC checks
+    app.state.auth_verifier = _FakeVerifier()
+
+    # /admin/corrections blocks anonymous (401) and non-admin JWT (403)
+    monkeypatch.setattr("query_api.dependencies.check_admin_auth_lockout", lambda *_a, **_k: None)
+    monkeypatch.setattr("query_api.dependencies.record_admin_auth_failure", lambda *_a, **_k: 1)
+    assert client.get("/admin/corrections").status_code == 401
+    assert (
+        client.get("/admin/corrections", headers={"Authorization": "Bearer valid-jwt"}).status_code
+        == 403
+    )
+
+    # Admin user with role='admin' in neon_auth."user" is allowed
+    class _AdminVerifier:
+        def verify_token(self, token: str) -> AuthenticatedUser:
+            return AuthenticatedUser(user_id="usr_admin", email="owner@example.com")
+
+    app.state.auth_verifier = _AdminVerifier()
+    monkeypatch.setattr("query_api.routers.admin.list_speaker_corrections", lambda *_a, **_k: [])
+    admin_resp = client.get("/admin/corrections", headers={"Authorization": "Bearer admin-jwt"})
+    assert admin_resp.status_code == 200
+    admin_quota = client.get("/me/quota", headers={"Authorization": "Bearer admin-jwt"}).json()
+    assert admin_quota["is_admin"] is True

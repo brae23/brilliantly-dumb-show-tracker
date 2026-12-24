@@ -2,19 +2,24 @@
 import Layout from '../layouts/Layout.astro';
 
 const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const neonAuthUrl = import.meta.env.PUBLIC_NEON_AUTH_URL || '';
 ---
 
 <Layout title="Admin Dashboard — The Brilliantly Dumb Show">
-  <main class="container" data-api-url={apiBaseUrl}>
+  <main class="container" data-api-url={apiBaseUrl} data-auth-url={neonAuthUrl}>
     <nav class="topbar">
       <a href="/" class="brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <span>← Back to Archive Search</span>
       </a>
-      <button id="theme-toggle" type="button" class="theme-btn">
-        <span id="theme-icon" aria-hidden="true">☾</span>
-        <span id="theme-label">Dark</span>
-      </button>
+      <div class="topbar-right">
+        <span id="admin-user-pill" class="user-pill hidden"></span>
+        <button id="admin-signout-btn" type="button" class="theme-btn hidden">Sign out</button>
+        <button id="theme-toggle" type="button" class="theme-btn">
+          <span id="theme-icon" aria-hidden="true">☾</span>
+          <span id="theme-label">Dark</span>
+        </button>
+      </div>
     </nav>
 
     <header class="header">
@@ -24,71 +29,106 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
       </p>
     </header>
 
-    <section class="auth-card">
-      <form id="auth-form" class="auth-form">
-        <input
-          id="admin-key-input"
-          type="password"
-          placeholder="Enter ADMIN_API_KEY..."
-          autocomplete="off"
-          required
-        />
-        <button type="submit" class="btn-primary">Load Dashboard</button>
-      </form>
-      <p id="admin-status" class="admin-status"></p>
+    <section id="admin-signin-card" class="auth-card hidden">
+      <p class="gate-title">Sign in with an authorized admin account</p>
+      <p class="gate-sub">Admin access is restricted to verified admin roles in Neon Auth.</p>
+      <div class="oauth-row">
+        <button id="admin-google-btn" type="button" class="oauth-btn">Continue with Google</button>
+        <button id="admin-github-btn" type="button" class="oauth-btn">Continue with GitHub</button>
+      </div>
     </section>
 
-    <div class="tabs-bar">
-      <div class="tabs" role="tablist">
-        <button type="button" class="tab-btn active" data-tab="queue">Speaker Queue</button>
-        <button type="button" class="tab-btn" data-tab="analytics">Analytics &amp; Logs</button>
+    <section id="admin-denied-card" class="auth-card hidden">
+      <p class="gate-title">Access Denied</p>
+      <p class="gate-sub">This account does not have admin privileges.</p>
+      <div class="oauth-row">
+        <a href="/" class="oauth-btn">← Back to Archive</a>
+        <button id="denied-signout-btn" type="button" class="oauth-btn">Sign out</button>
+      </div>
+    </section>
+
+    <p id="admin-status" class="admin-status"></p>
+
+    <div id="admin-workspace" class="hidden">
+      <div class="tabs-bar">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="queue">Speaker Queue</button>
+          <button type="button" class="tab-btn" data-tab="analytics">Analytics &amp; Logs</button>
+        </div>
+
+        <div id="queue-controls" class="tab-controls">
+          <select id="status-filter" aria-label="Filter correction status">
+            <option value="pending" selected>Pending</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="all">All</option>
+          </select>
+        </div>
+
+        <div id="analytics-controls" class="tab-controls hidden">
+          <select id="days-filter" aria-label="Analytics time range">
+            <option value="7" selected>Last 7 days</option>
+            <option value="14">Last 14 days</option>
+            <option value="30">Last 30 days</option>
+          </select>
+        </div>
       </div>
 
-      <div id="queue-controls" class="tab-controls">
-        <select id="status-filter" aria-label="Filter correction status">
-          <option value="pending" selected>Pending</option>
-          <option value="approved">Approved</option>
-          <option value="rejected">Rejected</option>
-          <option value="all">All</option>
-        </select>
-      </div>
+      <section id="queue-panel" class="panel">
+        <div id="queue-list" class="queue-list"></div>
+      </section>
 
-      <div id="analytics-controls" class="tab-controls hidden">
-        <select id="days-filter" aria-label="Analytics time range">
-          <option value="7" selected>Last 7 days</option>
-          <option value="14">Last 14 days</option>
-          <option value="30">Last 30 days</option>
-        </select>
-      </div>
+      <section id="analytics-panel" class="panel hidden">
+        <div id="kpi-grid" class="kpi-grid"></div>
+        <div id="daily-section" class="sub-section"></div>
+        <div id="errors-section" class="sub-section"></div>
+        <div id="recent-section" class="sub-section"></div>
+      </section>
     </div>
 
-    <section id="queue-panel" class="panel">
-      <div id="queue-list" class="queue-list"></div>
-    </section>
-
-    <section id="analytics-panel" class="panel hidden">
-      <div id="kpi-grid" class="kpi-grid"></div>
-      <div id="daily-section" class="sub-section"></div>
-      <div id="errors-section" class="sub-section"></div>
-      <div id="recent-section" class="sub-section"></div>
-    </section>
+    <div id="user-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-user-name">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <h2 id="modal-user-name" class="modal-title">User Profile</h2>
+            <p id="modal-user-email" class="modal-sub mono"></p>
+          </div>
+          <button id="modal-close-btn" type="button" class="modal-close" aria-label="Close">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
   </main>
 </Layout>
 
 <script>
+  import {
+    getAccessToken,
+    getCurrentUser,
+    initAuthClient,
+    signInWithSocial,
+    signOutUser,
+  } from '../lib/auth';
   import { formatDateTime, formatTimestamp } from '../lib/format';
   import { escapeHtml, safeYoutubeUrl } from '../lib/sanitize';
   import { initThemeToggle } from '../lib/theme';
-  import type { AnalyticsResponse, CorrectionRecord } from '../lib/types';
+  import type { AdminUserProfile, AnalyticsResponse, CorrectionRecord } from '../lib/types';
 
   const mainEl = document.querySelector<HTMLElement>('main.container');
   const API_URL = (mainEl?.dataset.apiUrl || 'http://127.0.0.1:8000').replace(/\/$/, '');
+  const AUTH_URL = (mainEl?.dataset.authUrl || '').trim();
 
   const themeToggle = document.getElementById('theme-toggle') as HTMLButtonElement;
   const themeIcon = document.getElementById('theme-icon')!;
   const themeLabel = document.getElementById('theme-label')!;
-  const authForm = document.getElementById('auth-form') as HTMLFormElement;
-  const adminKeyInput = document.getElementById('admin-key-input') as HTMLInputElement;
+  const adminUserPill = document.getElementById('admin-user-pill')!;
+  const adminSignoutBtn = document.getElementById('admin-signout-btn') as HTMLButtonElement;
+  const adminSigninCard = document.getElementById('admin-signin-card')!;
+  const adminDeniedCard = document.getElementById('admin-denied-card')!;
+  const adminGoogleBtn = document.getElementById('admin-google-btn') as HTMLButtonElement;
+  const adminGithubBtn = document.getElementById('admin-github-btn') as HTMLButtonElement;
+  const deniedSignoutBtn = document.getElementById('denied-signout-btn') as HTMLButtonElement;
+  const adminWorkspace = document.getElementById('admin-workspace')!;
   const statusFilter = document.getElementById('status-filter') as HTMLSelectElement;
   const daysFilter = document.getElementById('days-filter') as HTMLSelectElement;
   const adminStatus = document.getElementById('admin-status')!;
@@ -101,23 +141,64 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   const dailySection = document.getElementById('daily-section')!;
   const errorsSection = document.getElementById('errors-section')!;
   const recentSection = document.getElementById('recent-section')!;
+  const userModal = document.getElementById('user-modal')!;
+  const modalUserName = document.getElementById('modal-user-name')!;
+  const modalUserEmail = document.getElementById('modal-user-email')!;
+  const modalBody = document.getElementById('modal-body')!;
+  const modalCloseBtn = document.getElementById('modal-close-btn') as HTMLButtonElement;
 
   let activeTab: 'queue' | 'analytics' = 'queue';
+  let isAdminAuthenticated = false;
+  let activeModalUserId: string | null = null;
 
   initThemeToggle(themeToggle, themeIcon, themeLabel);
+  initAuthClient(AUTH_URL);
+
+  async function adminFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = await getAccessToken();
+    const headers = new Headers(init.headers);
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    return fetch(`${API_URL}${path}`, { ...init, headers });
+  }
+
+  function showDenied() {
+    isAdminAuthenticated = false;
+    adminWorkspace.classList.add('hidden');
+    adminSigninCard.classList.add('hidden');
+    adminDeniedCard.classList.remove('hidden');
+    adminStatus.textContent = '';
+  }
+
+  function showSignIn() {
+    isAdminAuthenticated = false;
+    adminUserPill.classList.add('hidden');
+    adminSignoutBtn.classList.add('hidden');
+    adminWorkspace.classList.add('hidden');
+    adminDeniedCard.classList.add('hidden');
+    adminSigninCard.classList.remove('hidden');
+    adminStatus.textContent = '';
+  }
 
   async function loadQueue() {
-    const key = adminKeyInput.value.trim();
-    if (!key) return;
+    if (!isAdminAuthenticated) return;
 
     adminStatus.textContent = 'Loading corrections...';
     adminStatus.className = 'admin-status';
 
     try {
-      const res = await fetch(
-        `${API_URL}/admin/corrections?status=${encodeURIComponent(statusFilter.value)}`,
-        { headers: { 'X-Admin-Key': key } }
+      const res = await adminFetch(
+        `/admin/corrections?status=${encodeURIComponent(statusFilter.value)}`
       );
+      if (res.status === 401) {
+        showSignIn();
+        return;
+      }
+      if (res.status === 403) {
+        showDenied();
+        return;
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.detail || `Error (${res.status})`);
@@ -173,17 +254,23 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
   }
 
   async function loadAnalytics() {
-    const key = adminKeyInput.value.trim();
-    if (!key) return;
+    if (!isAdminAuthenticated) return;
 
     adminStatus.textContent = 'Loading analytics...';
     adminStatus.className = 'admin-status';
 
     try {
-      const res = await fetch(
-        `${API_URL}/admin/analytics?days=${encodeURIComponent(daysFilter.value)}`,
-        { headers: { 'X-Admin-Key': key } }
+      const res = await adminFetch(
+        `/admin/analytics?days=${encodeURIComponent(daysFilter.value)}`
       );
+      if (res.status === 401) {
+        showSignIn();
+        return;
+      }
+      if (res.status === 403) {
+        showDenied();
+        return;
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.detail || `Error (${res.status})`);
@@ -191,6 +278,11 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
       const data: AnalyticsResponse = await res.json();
       adminStatus.textContent = `Loaded analytics for the last ${data.days} days.`;
+
+      const ttftSub =
+        data.avg_ttft_ms_window != null
+          ? `TTFT ${data.avg_ttft_ms_window}ms · full stream`
+          : `full stream (${data.days}d)`;
 
       kpiGrid.innerHTML = `
         <div class="kpi-card">
@@ -206,7 +298,7 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
         <div class="kpi-card">
           <span class="kpi-label">Avg Latency</span>
           <span class="kpi-value mono">${data.avg_latency_ms_window}ms</span>
-          <span class="kpi-sub">last ${data.days} days</span>
+          <span class="kpi-sub">${ttftSub}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Errors (${data.days}d)</span>
@@ -244,43 +336,96 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
         }
       `;
 
+      const renderLogDetails = (entry: AnalyticsResponse['recent_queries'][number], isErr: boolean) => {
+        const who = entry.user_name || entry.user_email || (entry.user_id ? entry.user_id : 'Anonymous / pre-auth');
+        const emailLine = entry.user_email ? escapeHtml(entry.user_email) : '—';
+        const roleTag = entry.user_role ? `<span class="role-chip mono">${escapeHtml(entry.user_role)}</span>` : '';
+        const originIp = entry.client_ip ? escapeHtml(entry.client_ip) : '—';
+        const country = entry.client_country ? ` (${escapeHtml(entry.client_country)})` : '';
+        const ttftText = entry.ttft_ms != null ? `${entry.ttft_ms}ms` : '—';
+        const filters = [
+          entry.speaker_filter ? `speaker: ${entry.speaker_filter}` : null,
+          entry.episode_filter ? `episode: ${entry.episode_filter}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'None';
+        const ua = entry.user_agent ? escapeHtml(entry.user_agent) : '—';
+        const badge = isErr
+          ? `<span class="mono err-badge">${entry.status_code} · ${escapeHtml(entry.mode)}</span>`
+          : `<span class="mono mode-pill">${escapeHtml(entry.mode)} · ${entry.status_code} · ${entry.result_count} clips · ${entry.latency_ms}ms</span>`;
+        const errBlock = isErr
+          ? `<div class="log-err-msg mono">${escapeHtml(entry.error_message || 'Unknown error')}</div>`
+          : '';
+
+        const userChip = entry.user_id
+          ? `<button type="button" class="user-profile-trigger" data-user-id="${escapeHtml(entry.user_id)}">${escapeHtml(who)}</button>`
+          : `<span class="log-user-tag">${escapeHtml(who)}</span>`;
+        const bannedBadge = entry.user_banned
+          ? '<span class="banned-badge mono">BANNED</span>'
+          : '';
+
+        return `
+          <details class="log-item ${isErr ? 'log-err' : ''} log-clickable">
+            <summary class="log-summary">
+              <div class="log-top">
+                <div class="log-top-left">
+                  ${badge}
+                  ${userChip}
+                  ${bannedBadge}
+                </div>
+                <span class="mono log-time">${escapeHtml(formatDateTime(entry.created_at))} ▾</span>
+              </div>
+              <div class="log-query">${escapeHtml(entry.query_text)}</div>
+              ${errBlock}
+            </summary>
+            <div class="log-detail-grid">
+              <div class="detail-cell">
+                <span class="detail-label">User</span>
+                <span class="detail-val">${escapeHtml(who)} ${roleTag}</span>
+              </div>
+              <div class="detail-cell">
+                <span class="detail-label">Email</span>
+                <span class="detail-val mono">${emailLine}</span>
+              </div>
+              <div class="detail-cell">
+                <span class="detail-label">Origin IP</span>
+                <span class="detail-val mono">${originIp}${country}</span>
+              </div>
+              <div class="detail-cell">
+                <span class="detail-label">Timing</span>
+                <span class="detail-val mono">TTFT ${ttftText} · Total ${entry.latency_ms}ms</span>
+              </div>
+              <div class="detail-cell">
+                <span class="detail-label">Filters</span>
+                <span class="detail-val mono">${escapeHtml(filters)}</span>
+              </div>
+              <div class="detail-cell">
+                <span class="detail-label">User ID</span>
+                <span class="detail-val mono">${escapeHtml(entry.user_id || '—')}</span>
+              </div>
+              <div class="detail-cell detail-wide">
+                <span class="detail-label">User Agent</span>
+                <span class="detail-val mono detail-ua">${ua}</span>
+              </div>
+            </div>
+          </details>
+        `;
+      };
+
       errorsSection.innerHTML = `
         <h2 class="sub-heading">Recent Errors</h2>
         ${
           data.recent_errors.length
-            ? `<div class="log-list">${data.recent_errors
-                .map(
-                  (e) => `
-                  <div class="log-item log-err">
-                    <div class="log-top">
-                      <span class="mono err-badge">${e.status_code} · ${escapeHtml(e.mode)}</span>
-                      <span class="mono log-time">${escapeHtml(formatDateTime(e.created_at))}</span>
-                    </div>
-                    <div class="log-query">${escapeHtml(e.query_text)}</div>
-                    <div class="log-err-msg mono">${escapeHtml(e.error_message || 'Unknown error')}</div>
-                  </div>`
-                )
-                .join('')}</div>`
+            ? `<div class="log-list">${data.recent_errors.map((e) => renderLogDetails(e, true)).join('')}</div>`
             : '<div class="empty-card">No recent errors logged.</div>'
         }
       `;
 
       recentSection.innerHTML = `
-        <h2 class="sub-heading">Recent Queries</h2>
+        <h2 class="sub-heading">Recent Queries <span class="sub-hint">(click a query for user &amp; origin details)</span></h2>
         ${
           data.recent_queries.length
-            ? `<div class="log-list">${data.recent_queries
-                .map(
-                  (q) => `
-                  <div class="log-item">
-                    <div class="log-top">
-                      <span class="mono mode-pill">${escapeHtml(q.mode)} · ${q.status_code} · ${q.result_count} clips · ${q.latency_ms}ms</span>
-                      <span class="mono log-time">${escapeHtml(formatDateTime(q.created_at))}</span>
-                    </div>
-                    <div class="log-query">${escapeHtml(q.query_text)}</div>
-                  </div>`
-                )
-                .join('')}</div>`
+            ? `<div class="log-list">${data.recent_queries.map((q) => renderLogDetails(q, false)).join('')}</div>`
             : '<div class="empty-card">No queries logged yet.</div>'
         }
       `;
@@ -312,21 +457,16 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
       queueControls.classList.toggle('hidden', activeTab !== 'queue');
       analyticsControls.classList.toggle('hidden', activeTab !== 'analytics');
 
-      if (adminKeyInput.value.trim()) refreshActiveTab();
+      if (isAdminAuthenticated) refreshActiveTab();
     });
   });
 
-  authForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    refreshActiveTab();
-  });
-
   statusFilter.addEventListener('change', () => {
-    if (adminKeyInput.value.trim()) loadQueue();
+    if (isAdminAuthenticated) loadQueue();
   });
 
   daysFilter.addEventListener('change', () => {
-    if (adminKeyInput.value.trim()) loadAnalytics();
+    if (isAdminAuthenticated) loadAnalytics();
   });
 
   queueList.addEventListener('click', async (e) => {
@@ -338,15 +478,21 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
     const id = btn.dataset.id;
     const action = approveBtn ? 'approve' : 'reject';
-    const key = adminKeyInput.value.trim();
-    if (!id || !key) return;
+    if (!id || !isAdminAuthenticated) return;
 
     btn.disabled = true;
     try {
-      const res = await fetch(`${API_URL}/admin/corrections/${id}/${action}`, {
+      const res = await adminFetch(`/admin/corrections/${id}/${action}`, {
         method: 'POST',
-        headers: { 'X-Admin-Key': key },
       });
+      if (res.status === 401) {
+        showSignIn();
+        return;
+      }
+      if (res.status === 403) {
+        showDenied();
+        return;
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.detail || `Error (${res.status})`);
@@ -359,7 +505,255 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     }
   });
 
-  // Admin key stays in memory only (never stored in sessionStorage/localStorage)
+  async function startAdminSignIn(provider: 'google' | 'github') {
+    adminGoogleBtn.disabled = true;
+    adminGithubBtn.disabled = true;
+    try {
+      await signInWithSocial(provider);
+    } catch (err) {
+      adminStatus.textContent = err instanceof Error ? err.message : 'Sign-in failed.';
+      adminStatus.classList.add('err');
+      adminGoogleBtn.disabled = false;
+      adminGithubBtn.disabled = false;
+    }
+  }
+
+  window.addEventListener('pageshow', () => {
+    adminGoogleBtn.disabled = false;
+    adminGithubBtn.disabled = false;
+  });
+
+  adminGoogleBtn.addEventListener('click', () => startAdminSignIn('google'));
+  adminGithubBtn.addEventListener('click', () => startAdminSignIn('github'));
+
+  async function handleAdminSignOut() {
+    await signOutUser();
+    showSignIn();
+  }
+
+  adminSignoutBtn.addEventListener('click', handleAdminSignOut);
+  deniedSignoutBtn.addEventListener('click', handleAdminSignOut);
+
+  function closeUserModal() {
+    userModal.classList.add('hidden');
+    document.body.style.overflow = '';
+    activeModalUserId = null;
+  }
+
+  function renderUserModal(profile: AdminUserProfile) {
+    modalUserName.textContent = profile.name || profile.email || 'User Profile';
+    modalUserEmail.textContent = profile.email || profile.id;
+
+    const statusBadge = profile.banned
+      ? '<span class="banned-badge mono">BANNED</span>'
+      : '<span class="active-badge mono">ACTIVE</span>';
+    const createdStr = profile.created_at ? formatDateTime(profile.created_at) : '—';
+    const lastQueryStr = profile.last_query_at ? formatDateTime(profile.last_query_at) : 'Never';
+    const lastOrigin = profile.last_ip
+      ? `${escapeHtml(profile.last_ip)}${profile.last_country ? ` (${escapeHtml(profile.last_country)})` : ''}`
+      : '—';
+
+    let moderationHtml = '';
+    if (profile.role.toLowerCase() === 'admin') {
+      moderationHtml = '<p class="mod-note">Admin accounts cannot be banned.</p>';
+    } else if (profile.banned) {
+      moderationHtml = `
+        <div class="ban-status-box">
+          <div class="ban-status-label">Current Suspension Message</div>
+          <p class="ban-status-reason">${escapeHtml(profile.ban_reason || 'No custom reason provided.')}</p>
+          <button id="modal-unban-btn" type="button" class="btn-unban">Unban User</button>
+        </div>
+      `;
+    } else {
+      moderationHtml = `
+        <form id="modal-ban-form" class="ban-form">
+          <label class="ban-label" for="ban-reason-input">Suspension message shown to user on login</label>
+          <textarea
+            id="ban-reason-input"
+            class="ban-textarea"
+            rows="3"
+            maxlength="500"
+            placeholder="e.g., Account suspended for automated scraping / abuse of archive limits."
+            required
+          ></textarea>
+          <div class="ban-form-actions">
+            <button id="modal-ban-btn" type="submit" class="btn-ban">Ban User</button>
+          </div>
+        </form>
+      `;
+    }
+
+    modalBody.innerHTML = `
+      <div class="modal-badges">
+        ${statusBadge}
+        <span class="role-chip mono">${escapeHtml(profile.role)}</span>
+      </div>
+      <div class="modal-stats">
+        <div class="detail-cell">
+          <span class="detail-label">Total Queries</span>
+          <span class="detail-val mono"><strong>${profile.total_queries}</strong> (${profile.queries_last_24h} in 24h)</span>
+        </div>
+        <div class="detail-cell">
+          <span class="detail-label">Last IP / Origin</span>
+          <span class="detail-val mono">${lastOrigin}</span>
+        </div>
+        <div class="detail-cell">
+          <span class="detail-label">Last Query</span>
+          <span class="detail-val mono">${escapeHtml(lastQueryStr)}</span>
+        </div>
+        <div class="detail-cell">
+          <span class="detail-label">Account Created</span>
+          <span class="detail-val mono">${escapeHtml(createdStr)}</span>
+        </div>
+        <div class="detail-cell detail-wide">
+          <span class="detail-label">User ID</span>
+          <span class="detail-val mono">${escapeHtml(profile.id)}</span>
+        </div>
+      </div>
+      <div class="modal-moderation">
+        ${moderationHtml}
+        <p id="modal-action-status" class="admin-status"></p>
+      </div>
+    `;
+  }
+
+  async function openUserModal(userId: string) {
+    activeModalUserId = userId;
+    modalUserName.textContent = 'Loading user...';
+    modalUserEmail.textContent = '';
+    modalBody.innerHTML = '<p class="mod-note">Fetching user profile...</p>';
+    userModal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+
+    try {
+      const res = await adminFetch(`/admin/users/${encodeURIComponent(userId)}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+      const profile: AdminUserProfile = await res.json();
+      renderUserModal(profile);
+    } catch (err) {
+      modalBody.innerHTML = `<p class="admin-status err">${escapeHtml(
+        err instanceof Error ? err.message : 'Failed to load user profile.'
+      )}</p>`;
+    }
+  }
+
+  analyticsPanel.addEventListener('click', (e) => {
+    const trigger = (e.target as HTMLElement).closest<HTMLButtonElement>('.user-profile-trigger');
+    if (!trigger) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const uid = trigger.dataset.userId;
+    if (uid) openUserModal(uid);
+  });
+
+  modalCloseBtn.addEventListener('click', closeUserModal);
+  userModal.addEventListener('click', (e) => {
+    if (e.target === userModal) closeUserModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !userModal.classList.contains('hidden')) closeUserModal();
+  });
+
+  modalBody.addEventListener('submit', async (e) => {
+    const form = (e.target as HTMLElement).closest<HTMLFormElement>('#modal-ban-form');
+    if (!form || !activeModalUserId) return;
+    e.preventDefault();
+
+    const reasonInput = form.querySelector<HTMLTextAreaElement>('#ban-reason-input');
+    const banBtn = form.querySelector<HTMLButtonElement>('#modal-ban-btn');
+    const statusEl = document.getElementById('modal-action-status');
+    const reason = reasonInput?.value.trim() || '';
+    if (!reason) return;
+
+    if (banBtn) banBtn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Banning user...';
+
+    try {
+      const res = await adminFetch(`/admin/users/${encodeURIComponent(activeModalUserId)}/ban`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+      const updated: AdminUserProfile = await res.json();
+      renderUserModal(updated);
+      loadAnalytics();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = err instanceof Error ? err.message : 'Ban failed.';
+        statusEl.classList.add('err');
+      }
+      if (banBtn) banBtn.disabled = false;
+    }
+  });
+
+  modalBody.addEventListener('click', async (e) => {
+    const unbanBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('#modal-unban-btn');
+    if (!unbanBtn || !activeModalUserId) return;
+
+    const statusEl = document.getElementById('modal-action-status');
+    unbanBtn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Unbanning user...';
+
+    try {
+      const res = await adminFetch(`/admin/users/${encodeURIComponent(activeModalUserId)}/unban`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Error (${res.status})`);
+      }
+      const updated: AdminUserProfile = await res.json();
+      renderUserModal(updated);
+      loadAnalytics();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = err instanceof Error ? err.message : 'Unban failed.';
+        statusEl.classList.add('err');
+      }
+      unbanBtn.disabled = false;
+    }
+  });
+
+  async function initAdminPage() {
+    const user = await getCurrentUser();
+    if (!user) {
+      showSignIn();
+      return;
+    }
+    adminUserPill.textContent = user.name || user.email || 'Signed in';
+    adminUserPill.classList.remove('hidden');
+    adminSignoutBtn.classList.remove('hidden');
+
+    const res = await adminFetch('/me/quota');
+    if (res.status === 401) {
+      showSignIn();
+      return;
+    }
+    if (!res.ok) {
+      showDenied();
+      return;
+    }
+    const quota = await res.json();
+    if (!quota.is_admin) {
+      showDenied();
+      return;
+    }
+
+    isAdminAuthenticated = true;
+    adminSigninCard.classList.add('hidden');
+    adminDeniedCard.classList.add('hidden');
+    adminWorkspace.classList.remove('hidden');
+    refreshActiveTab();
+  }
+
+  initAdminPage();
 </script>
 
 <style>
@@ -395,6 +789,62 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     height: 8px;
     border-radius: 50%;
     background: linear-gradient(135deg, var(--accent-blue), var(--accent-green));
+  }
+
+  .topbar-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .user-pill {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.25rem 0.65rem;
+  }
+
+  .gate-title {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .gate-sub {
+    font-size: 0.84rem;
+    color: var(--text-muted);
+    margin-top: 0.25rem;
+  }
+
+  .oauth-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-top: 1rem;
+  }
+
+  .oauth-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55rem 1rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.85rem;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .oauth-btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--accent-blue);
   }
 
   .theme-btn {
@@ -744,6 +1194,301 @@ const apiBaseUrl = import.meta.env.PUBLIC_API_URL || 'http://127.0.0.1:8000';
     font-size: 0.75rem;
     text-transform: uppercase;
     color: var(--text-muted);
+  }
+
+  .panel :global(.sub-hint) {
+    font-size: 0.76rem;
+    font-weight: 400;
+    color: var(--text-muted);
+    margin-left: 0.35rem;
+  }
+
+  .panel :global(.log-clickable) {
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+  }
+
+  .panel :global(.log-clickable:hover),
+  .panel :global(.log-clickable[open]) {
+    border-color: var(--accent-blue);
+  }
+
+  .panel :global(.log-summary) {
+    list-style: none;
+  }
+
+  .panel :global(.log-summary::-webkit-details-marker) {
+    display: none;
+  }
+
+  .panel :global(.log-top-left) {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .panel :global(.log-user-tag) {
+    font-size: 0.76rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .panel :global(.log-detail-grid) {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 0.6rem 1rem;
+    cursor: default;
+  }
+
+  .panel :global(.detail-cell) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    min-width: 0;
+  }
+
+  .panel :global(.detail-wide) {
+    grid-column: 1 / -1;
+  }
+
+  .panel :global(.detail-label) {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .panel :global(.detail-val) {
+    font-size: 0.78rem;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .panel :global(.detail-ua) {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .panel :global(.role-chip) {
+    display: inline-block;
+    margin-left: 0.35rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
+    border: 1px solid var(--accent-blue-border);
+  }
+
+  .panel :global(.user-profile-trigger) {
+    background: var(--surface-subtle);
+    color: var(--accent-blue);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.1rem 0.55rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .panel :global(.user-profile-trigger:hover) {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue-soft);
+  }
+
+  .panel :global(.banned-badge),
+  .modal-card :global(.banned-badge) {
+    display: inline-block;
+    padding: 0.08rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    background: var(--error-bg);
+    color: var(--error-text);
+    border: 1px solid var(--error-border);
+  }
+
+  .modal-card :global(.active-badge) {
+    display: inline-block;
+    padding: 0.08rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    background: var(--accent-green-soft);
+    color: var(--accent-green);
+    border: 1px solid var(--accent-green-border);
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 520px;
+    max-height: 90vh;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 1.35rem 1.5rem;
+    box-shadow: var(--shadow-panel);
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .modal-title {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .modal-sub {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-top: 0.15rem;
+  }
+
+  .modal-close {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    cursor: pointer;
+    font-size: 0.85rem;
+  }
+
+  .modal-close:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .modal-body :global(.modal-badges) {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin: 0.9rem 0;
+  }
+
+  .modal-body :global(.modal-stats) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 1rem;
+    padding: 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .modal-body :global(.modal-moderation) {
+    margin-top: 1rem;
+    padding-top: 0.95rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .modal-body :global(.mod-note) {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .modal-body :global(.ban-label) {
+    display: block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 0.4rem;
+  }
+
+  .modal-body :global(.ban-textarea) {
+    width: 100%;
+    padding: 0.6rem 0.75rem;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.84rem;
+    resize: vertical;
+  }
+
+  .modal-body :global(.ban-form-actions) {
+    margin-top: 0.65rem;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .modal-body :global(.btn-ban) {
+    background: #dc2626;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 0.48rem 1rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .modal-body :global(.btn-ban:disabled),
+  .modal-body :global(.btn-unban:disabled) {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .modal-body :global(.ban-status-box) {
+    padding: 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--error-bg);
+    border: 1px solid var(--error-border);
+  }
+
+  .modal-body :global(.ban-status-label) {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+    color: var(--error-text);
+  }
+
+  .modal-body :global(.ban-status-reason) {
+    font-size: 0.86rem;
+    color: var(--text);
+    margin: 0.35rem 0 0.75rem;
+  }
+
+  .modal-body :global(.btn-unban) {
+    background: var(--accent-green);
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 0.45rem 0.95rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
   }
 
   .panel :global(.empty-card) {

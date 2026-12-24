@@ -42,7 +42,6 @@ def _load_ssm_parameters(prefix: str) -> None:
     mapping = {
         "database-url": "DATABASE_URL",
         "openai-api-key": "OPENAI_API_KEY",
-        "admin-api-key": "ADMIN_API_KEY",
         "origin-verify-secret": "ORIGIN_VERIFY_SECRET",
         "ip-hash-secret": "IP_HASH_SECRET",
     }
@@ -76,9 +75,11 @@ class Settings:
     environment: str
     database_url: str
     openai_api_key: str
-    admin_api_key: str
     origin_verify_secret: str
     ip_hash_secret: str
+    neon_auth_base_url: str
+    neon_auth_jwks_url: str
+    require_auth: bool
     embedding_model: str
     chat_model: str
     max_answer_tokens: int
@@ -120,17 +121,28 @@ def load_settings() -> Settings:
 
     environment = _clean_env("ENVIRONMENT", "dev").lower()
     openai_api_key = _clean_env("OPENAI_API_KEY")
-    admin_api_key = _clean_env("ADMIN_API_KEY")
     origin_verify_secret = _clean_env("ORIGIN_VERIFY_SECRET")
-    ip_hash_secret = _clean_env("IP_HASH_SECRET") or admin_api_key or "dev-local-pepper"
+    ip_hash_secret = _clean_env("IP_HASH_SECRET") or "dev-local-pepper"
+    neon_auth_base_url = _clean_env("NEON_AUTH_BASE_URL").rstrip("/")
+    neon_auth_jwks_url = _clean_env("NEON_AUTH_JWKS_URL") or (
+        f"{neon_auth_base_url}/.well-known/jwks.json" if neon_auth_base_url else ""
+    )
+    require_auth_raw = _clean_env("REQUIRE_AUTH")
+    require_auth = (
+        require_auth_raw.lower() in ("1", "true", "yes")
+        if require_auth_raw
+        else bool(neon_auth_base_url)
+    )
 
     return Settings(
         environment=environment,
         database_url=database_url,
         openai_api_key=openai_api_key,
-        admin_api_key=admin_api_key,
         origin_verify_secret=origin_verify_secret,
         ip_hash_secret=ip_hash_secret,
+        neon_auth_base_url=neon_auth_base_url,
+        neon_auth_jwks_url=neon_auth_jwks_url,
+        require_auth=require_auth,
         embedding_model=_clean_env("EMBEDDING_MODEL", "text-embedding-3-small"),
         chat_model=_clean_env("CHAT_MODEL", "gpt-4o-mini"),
         max_answer_tokens=int(_clean_env("MAX_ANSWER_TOKENS", "350")),

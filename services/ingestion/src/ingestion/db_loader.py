@@ -73,6 +73,7 @@ def init_schema(conn: psycopg.Connection) -> None:
         "004_rate_limits.sql",
         "005_query_logs.sql",
         "006_security_hardening.sql",
+        "007_query_log_details.sql",
     ]
     with conn.cursor() as cur:
         for fname in sql_files:

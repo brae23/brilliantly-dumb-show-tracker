@@ -18,15 +18,21 @@ def record_query_log(
     status_code: int,
     client_hash: Optional[str],
     error_message: Optional[str] = None,
+    user_id: Optional[str] = None,
+    client_ip: Optional[str] = None,
+    client_country: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    ttft_ms: Optional[int] = None,
 ) -> None:
     with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
             INSERT INTO query_logs (
                 mode, query_text, speaker_filter, episode_filter,
-                result_count, latency_ms, status_code, error_message, client_hash
+                result_count, latency_ms, status_code, error_message, client_hash,
+                user_id, client_ip, client_country, user_agent, ttft_ms
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 mode,
@@ -38,9 +44,25 @@ def record_query_log(
                 status_code,
                 error_message[:1000] if error_message else None,
                 client_hash,
+                user_id,
+                client_ip[:64] if client_ip else None,
+                client_country[:8] if client_country else None,
+                user_agent[:255] if user_agent else None,
+                max(0, ttft_ms) if ttft_ms is not None else None,
             ),
         )
         conn.commit()
+
+
+_LOG_SELECT_SQL = """
+    SELECT
+        q.id, q.mode, q.query_text, q.speaker_filter, q.episode_filter,
+        q.result_count, q.latency_ms, q.ttft_ms, q.status_code, q.error_message,
+        q.user_id, u.name, u.email, u.role, COALESCE(u.banned, FALSE),
+        q.client_ip, q.client_country, q.user_agent, q.created_at
+    FROM query_logs q
+    LEFT JOIN neon_auth."user" u ON u.id::text = q.user_id
+"""
 
 
 def _row_to_log_entry(row) -> QueryLogEntry:
@@ -52,9 +74,18 @@ def _row_to_log_entry(row) -> QueryLogEntry:
         episode_filter=row[4],
         result_count=int(row[5]),
         latency_ms=int(row[6]),
-        status_code=int(row[7]),
-        error_message=row[8],
-        created_at=row[9],
+        ttft_ms=int(row[7]) if row[7] is not None else None,
+        status_code=int(row[8]),
+        error_message=row[9],
+        user_id=row[10],
+        user_name=row[11],
+        user_email=row[12],
+        user_role=row[13],
+        user_banned=bool(row[14]),
+        client_ip=row[15],
+        client_country=row[16],
+        user_agent=row[17],
+        created_at=row[18],
     )
 
 
@@ -69,7 +100,8 @@ def get_query_analytics(pool: ConnectionPool, days: int = 7) -> AnalyticsRespons
                 COUNT(*) FILTER (WHERE mode = 'rag') AS rag_window,
                 COUNT(*) FILTER (WHERE mode = 'search') AS search_window,
                 COUNT(*) FILTER (WHERE status_code >= 400) AS errors_window,
-                COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms
+                COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms,
+                ROUND(AVG(ttft_ms)) AS avg_ttft_ms
             FROM query_logs
             WHERE created_at >= NOW() - make_interval(days => %s)
             """,
@@ -96,26 +128,12 @@ def get_query_analytics(pool: ConnectionPool, days: int = 7) -> AnalyticsRespons
         )
         daily_rows = cur.fetchall()
 
-        cur.execute(
-            """
-            SELECT id, mode, query_text, speaker_filter, episode_filter,
-                   result_count, latency_ms, status_code, error_message, created_at
-            FROM query_logs
-            ORDER BY created_at DESC
-            LIMIT 25
-            """
-        )
+        cur.execute(_LOG_SELECT_SQL + " ORDER BY q.created_at DESC LIMIT 25")
         recent_rows = cur.fetchall()
 
         cur.execute(
-            """
-            SELECT id, mode, query_text, speaker_filter, episode_filter,
-                   result_count, latency_ms, status_code, error_message, created_at
-            FROM query_logs
-            WHERE status_code >= 400 OR error_message IS NOT NULL
-            ORDER BY created_at DESC
-            LIMIT 25
-            """
+            _LOG_SELECT_SQL
+            + " WHERE q.status_code >= 400 OR q.error_message IS NOT NULL ORDER BY q.created_at DESC LIMIT 25"
         )
         error_rows = cur.fetchall()
 
@@ -128,6 +146,7 @@ def get_query_analytics(pool: ConnectionPool, days: int = 7) -> AnalyticsRespons
         search_queries_window=int(summary[4] or 0),
         error_count_window=int(summary[5] or 0),
         avg_latency_ms_window=int(summary[6] or 0),
+        avg_ttft_ms_window=int(summary[7]) if summary[7] is not None else None,
         daily=[
             DailyQueryStat(
                 day=r[0],
