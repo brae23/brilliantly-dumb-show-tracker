@@ -26,7 +26,7 @@ def search_similar_chunks(
         where_clauses.append("c.episode_id = %s")
         filter_params.append(episode_id.strip())
     if min_similarity is not None:
-        where_clauses.append("(1 - (c.embedding <=> %s::vector)) >= %s")
+        where_clauses.append("(1 - (c.embedding <=> %s::halfvec)) >= %s")
         filter_params.extend([query_embedding, min_similarity])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
@@ -43,11 +43,11 @@ def search_similar_chunks(
             c.end_time,
             c.youtube_timestamp_url,
             c.token_count,
-            1 - (c.embedding <=> %s::vector) AS similarity
+            1 - (c.embedding <=> %s::halfvec) AS similarity
         FROM chunks c
         LEFT JOIN episodes e ON e.episode_id = c.episode_id
         {where_sql}
-        ORDER BY c.embedding <=> %s::vector ASC
+        ORDER BY c.embedding <=> %s::halfvec ASC
         LIMIT %s
     """
 
