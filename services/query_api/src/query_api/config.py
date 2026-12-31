@@ -83,6 +83,8 @@ class Settings:
     embedding_model: str
     chat_model: str
     max_answer_tokens: int
+    rag_min_similarity: float
+    enable_input_moderation: bool
     rag_rate_limit_hourly: int
     rag_rate_limit_daily: int
     rag_global_daily_limit: int
@@ -133,6 +135,16 @@ def load_settings() -> Settings:
         if require_auth_raw
         else bool(neon_auth_base_url)
     )
+    allow_unauth_prod = _clean_env("ALLOW_UNAUTHENTICATED_PROD", "false").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if environment == "prod" and not require_auth and not allow_unauth_prod:
+        raise ValueError(
+            "ENVIRONMENT=prod requires authentication (configure NEON_AUTH_BASE_URL or "
+            "REQUIRE_AUTH=true, or explicitly set ALLOW_UNAUTHENTICATED_PROD=true)."
+        )
 
     return Settings(
         environment=environment,
@@ -146,6 +158,8 @@ def load_settings() -> Settings:
         embedding_model=_clean_env("EMBEDDING_MODEL", "text-embedding-3-small"),
         chat_model=_clean_env("CHAT_MODEL", "gpt-4o-mini"),
         max_answer_tokens=int(_clean_env("MAX_ANSWER_TOKENS", "350")),
+        rag_min_similarity=max(0.0, min(1.0, float(_clean_env("RAG_MIN_SIMILARITY", "0.25")))),
+        enable_input_moderation=_clean_env("ENABLE_INPUT_MODERATION", "false").lower() in ("1", "true", "yes"),
         rag_rate_limit_hourly=int(_clean_env("RAG_RATE_LIMIT_HOURLY", "10")),
         rag_rate_limit_daily=int(_clean_env("RAG_RATE_LIMIT_DAILY", "30")),
         rag_global_daily_limit=int(_clean_env("RAG_GLOBAL_DAILY_LIMIT", "1000")),

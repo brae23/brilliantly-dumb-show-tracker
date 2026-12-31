@@ -26,7 +26,12 @@ from query_api.dependencies import (
     require_user,
 )
 from query_api.logging_utils import log_json
-from query_api.rag import embed_query, generate_rag_answer, stream_rag_answer
+from query_api.rag import (
+    check_input_moderation,
+    embed_query,
+    generate_rag_answer,
+    stream_rag_answer,
+)
 from query_api.repositories.analytics_repo import record_query_log
 from query_api.repositories.chunk_repo import search_similar_chunks
 from query_api.repositories.rate_limit_repo import get_user_quota_usage
@@ -133,7 +138,17 @@ def search(
     client_ip, client_country, user_agent = _request_origin_meta(request, settings)
     uid = user.user_id if user else None
     try:
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+        if settings.enable_input_moderation and check_input_moderation(client, payload.query):
+            raise HTTPException(
+                status_code=400,
+                detail="Your query could not be processed. Please ask a question about the podcast.",
+            )
+        query_vec = embed_query(
+            client,
+            payload.query,
+            model=settings.embedding_model,
+            user_tag=client_hash,
+        )
         results = search_similar_chunks(
             pool=pool,
             query_embedding=query_vec,
@@ -177,21 +192,41 @@ def query(
     client_ip, client_country, user_agent = _request_origin_meta(request, settings)
     uid = user.user_id if user else None
     try:
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+        if settings.enable_input_moderation and check_input_moderation(client, payload.query):
+            raise HTTPException(
+                status_code=400,
+                detail="Your query could not be processed. Please ask a question about the podcast.",
+            )
+        query_vec = embed_query(
+            client,
+            payload.query,
+            model=settings.embedding_model,
+            user_tag=client_hash,
+        )
+        effective_min_sim = max(payload.min_similarity or 0.0, settings.rag_min_similarity)
         sources = search_similar_chunks(
             pool=pool,
             query_embedding=query_vec,
             top_k=payload.top_k,
             speaker_name=payload.speaker_name,
             episode_id=payload.episode_id,
-            min_similarity=payload.min_similarity,
+            min_similarity=effective_min_sim,
         )
+        if not sources:
+            log_json(
+                "INFO",
+                "rag_similarity_short_circuit",
+                mode="sync",
+                client_hash=client_hash,
+                min_similarity=effective_min_sim,
+            )
         answer = generate_rag_answer(
             client=client,
             query=payload.query,
             sources=sources,
             model=settings.chat_model,
             max_tokens=settings.max_answer_tokens,
+            user_tag=client_hash,
         )
         _safe_record_query(
             pool, "rag", payload, len(sources), started, 200, client_hash,
@@ -231,14 +266,25 @@ def query_stream(
     client_ip, client_country, user_agent = _request_origin_meta(request, settings)
     uid = user.user_id if user else None
     try:
-        query_vec = embed_query(client, payload.query, model=settings.embedding_model)
+        if settings.enable_input_moderation and check_input_moderation(client, payload.query):
+            raise HTTPException(
+                status_code=400,
+                detail="Your query could not be processed. Please ask a question about the podcast.",
+            )
+        query_vec = embed_query(
+            client,
+            payload.query,
+            model=settings.embedding_model,
+            user_tag=client_hash,
+        )
+        effective_min_sim = max(payload.min_similarity or 0.0, settings.rag_min_similarity)
         sources = search_similar_chunks(
             pool=pool,
             query_embedding=query_vec,
             top_k=payload.top_k,
             speaker_name=payload.speaker_name,
             episode_id=payload.episode_id,
-            min_similarity=payload.min_similarity,
+            min_similarity=effective_min_sim,
         )
     except HTTPException as exc:
         _safe_record_query(
@@ -267,12 +313,21 @@ def query_stream(
         )
         first_token_ms: Optional[int] = None
         try:
+            if not sources:
+                log_json(
+                    "INFO",
+                    "rag_similarity_short_circuit",
+                    mode="stream",
+                    client_hash=client_hash,
+                    min_similarity=effective_min_sim,
+                )
             for token in stream_rag_answer(
                 client=client,
                 query=payload.query,
                 sources=sources,
                 model=settings.chat_model,
                 max_tokens=settings.max_answer_tokens,
+                user_tag=client_hash,
             ):
                 if first_token_ms is None:
                     first_token_ms = int((time.perf_counter() - started) * 1000)

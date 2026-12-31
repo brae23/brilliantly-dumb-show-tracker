@@ -96,6 +96,30 @@ class HybridSemanticChunker:
         pool = identified or word_counts
         return max(pool.items(), key=lambda item: item[1])[0]
 
+    def _build_turns(self, sentences: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Merge consecutive same-speaker WhisperX segments into compact dialogue turns."""
+        turns: List[Dict[str, Any]] = []
+        for s in sentences:
+            text = self._strip_sentence_text(s)
+            if not text:
+                continue
+            speaker = str(s.get("speaker") or "UNKNOWN").strip() or "UNKNOWN"
+            start = round(float(s.get("start", 0.0)), 1)
+            end = round(float(s.get("end", start)), 1)
+            if turns and turns[-1]["speaker"] == speaker:
+                turns[-1]["text"] = f"{turns[-1]['text']} {text}"
+                turns[-1]["end"] = max(turns[-1]["end"], end)
+            else:
+                turns.append(
+                    {
+                        "speaker": speaker,
+                        "start": start,
+                        "end": end,
+                        "text": text,
+                    }
+                )
+        return turns
+
     def _build_chunk_payload(
         self,
         sentences: List[Dict[str, Any]],
@@ -104,6 +128,7 @@ class HybridSemanticChunker:
         youtube_base_url: Optional[str] = None
     ) -> Dict[str, Any]:
         text_content = self._join_sentences(sentences)
+        turns = self._build_turns(sentences)
         
         start_time = sentences[0]["start"]
         end_time = sentences[-1]["end"]
@@ -119,6 +144,7 @@ class HybridSemanticChunker:
         return {
             "episode_id": episode_id,
             "text_content": text_content,
+            "turns": turns,
             "metadata": {
                 "speaker_name": speaker_name,
                 "start_time": start_time,

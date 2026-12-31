@@ -1,3 +1,10 @@
+export interface SpeakerTurn {
+  speaker: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface ChunkResult {
   id: number;
   episode_id: string;
@@ -10,6 +17,7 @@ export interface ChunkResult {
   youtube_timestamp_url: string | null;
   token_count: number;
   similarity: number;
+  turns?: SpeakerTurn[] | null;
 }
 
 export interface EpisodeSummary {

@@ -32,16 +32,7 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? 'https://bdsarchi
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <script is:inline>
-      (function () {
-        const stored = localStorage.getItem('bds-theme');
-        const prefersDark =
-          window.matchMedia &&
-          window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = stored === 'dark' || stored === 'light' ? stored : prefersDark ? 'dark' : 'light';
-        document.documentElement.setAttribute('data-theme', theme);
-      })();
-    </script>
+    <script is:inline src="/theme-init.js"></script>
   </head>
   <body>
     <slot />

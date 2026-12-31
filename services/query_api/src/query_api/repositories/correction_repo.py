@@ -155,9 +155,29 @@ def review_speaker_correction(
             )
 
         if approve:
+            new_speaker = str(transitioned[1]).strip()
             cur.execute(
-                "UPDATE chunks SET speaker_name = %s WHERE id = %s",
-                (transitioned[1], int(transitioned[0])),
+                """
+                UPDATE chunks
+                SET
+                    speaker_name = %s,
+                    turns = CASE
+                        WHEN turns IS NOT NULL THEN (
+                            SELECT jsonb_agg(
+                                CASE
+                                    WHEN LOWER(elem->>'speaker') = LOWER(chunks.speaker_name)
+                                    THEN jsonb_set(elem, '{speaker}', to_jsonb(%s::text))
+                                    ELSE elem
+                                END
+                                ORDER BY ord
+                            )
+                            FROM jsonb_array_elements(turns) WITH ORDINALITY AS t(elem, ord)
+                        )
+                        ELSE turns
+                    END
+                WHERE id = %s
+                """,
+                (new_speaker, new_speaker, int(transitioned[0])),
             )
         conn.commit()
 

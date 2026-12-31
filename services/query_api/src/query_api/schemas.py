@@ -1,9 +1,36 @@
 """Pydantic request and response models for the Query API."""
 
 from datetime import datetime
+import re
 from typing import List, Optional
+import unicodedata
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_SPACE_RUN_RE = re.compile(r" +")
+_LINE_BREAK_RE = re.compile(r"[\r\n\t]+")
+_DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co"})
+# Strict character allowlist for speaker names injected into RAG prompts:
+# prevents XML tags, newlines, pipes, brackets, or multi-sentence directives.
+SPEAKER_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 .'\-]{0,47}$"
+SPEAKER_FILTER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 .'\-_]{0,63}$"
+
+
+def sanitize_query_text(value: str) -> str:
+    """Normalize Unicode and strip invisible/control/BiDi/tag smuggling characters."""
+    normalized = unicodedata.normalize("NFKC", value)
+    single_line = _LINE_BREAK_RE.sub(" ", normalized)
+    cleaned = "".join(
+        ch for ch in single_line if unicodedata.category(ch) not in _DISALLOWED_UNICODE_CATEGORIES
+    )
+    return _SPACE_RUN_RE.sub(" ", cleaned).strip()
+
+
+def _normalize_speaker_input(value: Optional[str]) -> Optional[str]:
+    if value is None or not isinstance(value, str):
+        return value
+    # Strip only ASCII spaces (preserve \n/\r/\t so pattern validation rejects them)
+    return _SPACE_RUN_RE.sub(" ", value.strip(" "))
 
 
 class HealthResponse(BaseModel):
@@ -34,7 +61,8 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=12, description="Number of chunks to return")
     speaker_name: Optional[str] = Field(
         default=None,
-        max_length=128,
+        max_length=64,
+        pattern=SPEAKER_FILTER_PATTERN,
         description="Optional exact speaker_name filter (e.g., 'Bob', 'Mikey V')",
     )
     episode_id: Optional[str] = Field(
@@ -46,6 +74,26 @@ class SearchRequest(BaseModel):
     min_similarity: Optional[float] = Field(
         default=None, ge=0.0, le=1.0, description="Optional minimum cosine similarity threshold"
     )
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _clean_query(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        return sanitize_query_text(v)
+
+    @field_validator("speaker_name", mode="before")
+    @classmethod
+    def _clean_speaker_filter(cls, v: Optional[str]) -> Optional[str]:
+        cleaned = _normalize_speaker_input(v)
+        return cleaned or None
+
+
+class SpeakerTurn(BaseModel):
+    speaker: str
+    start: float
+    end: float
+    text: str
 
 
 class ChunkResult(BaseModel):
@@ -60,6 +108,7 @@ class ChunkResult(BaseModel):
     youtube_timestamp_url: Optional[str] = None
     token_count: int
     similarity: float
+    turns: Optional[List[SpeakerTurn]] = None
 
 
 class SearchResponse(BaseModel):
@@ -79,8 +128,18 @@ class QueryResponse(BaseModel):
 
 
 class SpeakerSuggestionRequest(BaseModel):
-    suggested_speaker: str = Field(..., min_length=1, max_length=128)
+    suggested_speaker: str = Field(
+        ...,
+        min_length=1,
+        max_length=48,
+        pattern=SPEAKER_NAME_PATTERN,
+    )
     reason: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("suggested_speaker", mode="before")
+    @classmethod
+    def _clean_suggested_speaker(cls, v: str) -> str:
+        return _normalize_speaker_input(v) or ""
 
 
 class SpeakerCorrectionRecord(BaseModel):
@@ -100,7 +159,17 @@ class SpeakerCorrectionRecord(BaseModel):
 
 
 class AdminSpeakerUpdateRequest(BaseModel):
-    speaker_name: str = Field(..., min_length=1, max_length=128)
+    speaker_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=48,
+        pattern=SPEAKER_NAME_PATTERN,
+    )
+
+    @field_validator("speaker_name", mode="before")
+    @classmethod
+    def _clean_admin_speaker(cls, v: str) -> str:
+        return _normalize_speaker_input(v) or ""
 
 
 class SpeakerUpdateResponse(BaseModel):

@@ -35,9 +35,9 @@ variable "query_api_timeout" {
 }
 
 variable "query_api_reserved_concurrency" {
-  description = "Hard cap on concurrent Lambda executions to protect Neon & OpenAI from floods."
+  description = "Hard cap on concurrent Lambda executions (-1 = unreserved; required when AWS account quota is 10)."
   type        = number
-  default     = 10
+  default     = -1
 }
 
 variable "neon_auth_base_url" {

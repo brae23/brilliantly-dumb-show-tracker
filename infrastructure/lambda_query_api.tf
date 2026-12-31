@@ -92,3 +92,13 @@ resource "aws_lambda_function_url" "query_api" {
   authorization_type = "NONE"
   invoke_mode        = "RESPONSE_STREAM"
 }
+
+# AWS Lambda Function URLs require both lambda:InvokeFunctionUrl (created by
+# aws_lambda_function_url) and lambda:InvokeFunction permissions.
+resource "aws_lambda_permission" "function_url_invoke" {
+  statement_id             = "FunctionURLAllowPublicInvoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.query_api.function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}

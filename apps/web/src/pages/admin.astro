@@ -147,6 +147,7 @@ const neonAuthUrl = import.meta.env.PUBLIC_NEON_AUTH_URL || '';
   const modalBody = document.getElementById('modal-body')!;
   const modalCloseBtn = document.getElementById('modal-close-btn') as HTMLButtonElement;
 
+  const CANONICAL_SPEAKERS = new Set(['bob', 'mikey v', 'joey coldcuts', 'jet', 'ticket']);
   let activeTab: 'queue' | 'analytics' = 'queue';
   let isAdminAuthenticated = false;
   let activeModalUserId: string | null = null;
@@ -227,6 +228,16 @@ const neonAuthUrl = import.meta.env.PUBLIC_NEON_AUTH_URL || '';
                  </div>`
               : `<span class="status-pill-tag mono">${escapeHtml(item.status)}</span>`;
 
+          const isCustomSpeaker = !CANONICAL_SPEAKERS.has(
+            item.suggested_speaker.trim().toLowerCase()
+          );
+          const customWarning = isCustomSpeaker
+            ? '<span class="custom-spk-warn mono" title="Not in canonical cast list — verify carefully before approving">Custom / Guest</span>'
+            : '';
+          const reasonBlock = item.reason
+            ? `<p class="correction-reason"><strong>Reason:</strong> ${escapeHtml(item.reason)}</p>`
+            : '';
+
           return `
             <article class="correction-card" data-id="${item.id}">
               <div class="card-top">
@@ -234,10 +245,12 @@ const neonAuthUrl = import.meta.env.PUBLIC_NEON_AUTH_URL || '';
                   <span class="old-spk">${escapeHtml(item.current_speaker)}</span>
                   <span class="arrow">→</span>
                   <span class="new-spk">${escapeHtml(item.suggested_speaker)}</span>
+                  ${customWarning}
                 </div>
                 <span class="meta mono">chunk #${item.chunk_id} · ${escapeHtml(epLabel)}</span>
               </div>
               <p class="clip-text">${escapeHtml(item.text_content)}</p>
+              ${reasonBlock}
               <div class="card-footer">
                 ${ytLink}
                 ${actions}
@@ -1194,6 +1207,26 @@ const neonAuthUrl = import.meta.env.PUBLIC_NEON_AUTH_URL || '';
     font-size: 0.75rem;
     text-transform: uppercase;
     color: var(--text-muted);
+  }
+
+  .queue-list :global(.custom-spk-warn) {
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    background: var(--error-bg);
+    color: var(--error-text);
+    border: 1px solid var(--error-border);
+  }
+
+  .queue-list :global(.correction-reason) {
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    background: var(--surface-subtle);
+    border-radius: 8px;
+    padding: 0.45rem 0.65rem;
+    margin-bottom: 0.65rem;
   }
 
   .panel :global(.sub-hint) {

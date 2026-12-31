@@ -159,6 +159,8 @@ const exampleQueries = [
             </button>
           </div>
         </div>
+      </div>
+
       <div id="ban-gate" class="auth-gate-overlay hidden" role="alertdialog" aria-label="Account suspended">
         <div class="auth-gate-card ban-gate-card">
           <p class="auth-gate-title ban-gate-title">Account Suspended</p>
@@ -186,6 +188,9 @@ const exampleQueries = [
         <span id="answer-model" class="model-tag mono"></span>
       </div>
       <div id="answer-body" class="answer-body"></div>
+      <p class="answer-disclaimer">
+        AI-generated summary from podcast transcripts — verify quotes against the source clips below.
+      </p>
     </section>
 
     <section id="clips-section" class="clips-section hidden">
@@ -211,6 +216,7 @@ const exampleQueries = [
   import { formatDurationMin, formatTimestamp } from '../lib/format';
   import { escapeHtml, safeYoutubeUrl } from '../lib/sanitize';
   import { initThemeToggle } from '../lib/theme';
+  import { buildDialogueView, buildTurnYoutubeUrl } from '../lib/turns';
   import type { ChunkResult, EpisodeSummary, SpeakerSummary } from '../lib/types';
 
   const mainEl = document.querySelector<HTMLElement>('main.container');
@@ -284,6 +290,7 @@ const exampleQueries = [
   let currentMode: 'query' | 'search' = 'query';
   let activeController: AbortController | null = null;
   let currentUser: AuthUser | null = null;
+  let currentSourceCount = 0;
 
   initThemeToggle(themeToggle, themeIcon, themeLabel);
   initAuthClient(AUTH_URL);
@@ -416,23 +423,56 @@ const exampleQueries = [
     examplesBar.innerHTML = `<span class="examples-label">Try:</span>${chipsHtml}`;
   }
 
-  function formatAnswerWithCitations(answer: string, isStreaming = false): string {
-    const escaped = escapeHtml(answer);
-    const withCitations = escaped.replace(
-      /\[(\d+)\]/g,
-      '<a href="#clip-$1" class="cite-pill mono" data-cite="$1">$1</a>'
-    );
-    const cursor = isStreaming ? '<span class="typing-cursor" aria-hidden="true"></span>' : '';
-    const paragraphs = withCitations
-      .split(/\n{2,}/)
-      .map((para) => para.replace(/\n/g, '<br />'));
+  function renderAnswerDom(answer: string, isStreaming = false, maxCitation = currentSourceCount): void {
+    const fragment = document.createDocumentFragment();
+    const paragraphs = answer ? answer.split(/\n{2,}/) : [''];
 
-    if (!paragraphs.length) {
-      return cursor ? `<p>${cursor}</p>` : '';
-    }
-    const lastIdx = paragraphs.length - 1;
-    paragraphs[lastIdx] = `${paragraphs[lastIdx]}${cursor}`;
-    return paragraphs.map((para) => `<p>${para}</p>`).join('');
+    paragraphs.forEach((para, paraIdx) => {
+      const pEl = document.createElement('p');
+      const lines = para.split('\n');
+
+      lines.forEach((line, lineIdx) => {
+        if (lineIdx > 0) {
+          pEl.appendChild(document.createElement('br'));
+        }
+        const citeRegex = /\[(\d+)\]/g;
+        let lastIndex = 0;
+        let match: RegExpExecArray | null;
+
+        while ((match = citeRegex.exec(line)) !== null) {
+          if (match.index > lastIndex) {
+            pEl.appendChild(document.createTextNode(line.slice(lastIndex, match.index)));
+          }
+          const citeNum = Number(match[1]);
+          if (Number.isInteger(citeNum) && citeNum >= 1 && citeNum <= maxCitation) {
+            const link = document.createElement('a');
+            link.href = `#clip-${citeNum}`;
+            link.className = 'cite-pill mono';
+            link.dataset.cite = String(citeNum);
+            link.textContent = String(citeNum);
+            pEl.appendChild(link);
+          } else {
+            pEl.appendChild(document.createTextNode(match[0]));
+          }
+          lastIndex = match.index + match[0].length;
+        }
+
+        if (lastIndex < line.length) {
+          pEl.appendChild(document.createTextNode(line.slice(lastIndex)));
+        }
+      });
+
+      if (isStreaming && paraIdx === paragraphs.length - 1) {
+        const cursor = document.createElement('span');
+        cursor.className = 'typing-cursor';
+        cursor.setAttribute('aria-hidden', 'true');
+        pEl.appendChild(cursor);
+      }
+
+      fragment.appendChild(pEl);
+    });
+
+    answerBody.replaceChildren(fragment);
   }
 
   function showError(message: string, showRawClipsCta = false) {
@@ -482,17 +522,102 @@ const exampleQueries = [
           .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
           .join('');
 
+        const dialogue = buildDialogueView(chunk.turns);
+        const multiBadge = dialogue.isMultiSpeaker
+          ? `<span class="multi-speaker-badge" title="Multiple speakers appear in this clip">+${dialogue.otherSpeakerCount} ${dialogue.otherSpeakerCount === 1 ? 'other' : 'others'}</span>`
+          : '';
+
+        const renderTimestampLink = (startSec: number) => {
+          const tsLabel = formatTimestamp(startSec);
+          const turnUrl = buildTurnYoutubeUrl(chunk.youtube_timestamp_url, startSec);
+          if (!turnUrl) {
+            return `<span class="turn-ts-plain mono">${tsLabel}</span>`;
+          }
+          return `<a class="turn-ts mono" href="${escapeHtml(turnUrl)}" target="_blank" rel="noopener noreferrer" title="Jump to ${tsLabel} on YouTube">${tsLabel} ↗</a>`;
+        };
+
+        let bodyHtml: string;
+        if (dialogue.isMultiSpeaker) {
+          const dominantLower = chunk.speaker_name.trim().toLowerCase();
+          const blocksHtml = dialogue.blocks
+            .map((block) => {
+              if (block.kind === 'multiple') {
+                const count = block.subTurns.length;
+                const subHtml = block.subTurns
+                  .map((sub) => {
+                    const subCls = sub.isUnresolved
+                      ? 'turn-speaker turn-speaker-other'
+                      : sub.speaker.trim().toLowerCase() === dominantLower
+                        ? 'turn-speaker turn-speaker-dominant'
+                        : 'turn-speaker turn-speaker-guest';
+                    return `
+                      <div class="turn-subrow">
+                        <div class="turn-head">
+                          <span class="${subCls}">${escapeHtml(sub.speaker)}</span>
+                          ${renderTimestampLink(sub.start)}
+                        </div>
+                        <p class="turn-text">${escapeHtml(sub.text)}</p>
+                      </div>
+                    `;
+                  })
+                  .join('');
+
+                return `
+                  <div class="turn-row turn-row-multi">
+                    <div class="turn-head">
+                      <span class="turn-speaker turn-speaker-multi">Multiple speakers</span>
+                      ${renderTimestampLink(block.start)}
+                      <button type="button" class="turn-expand-btn" data-turn-count="${count}" aria-expanded="false">Show ${count} turns</button>
+                    </div>
+                    <p class="turn-text turn-multi-summary">${escapeHtml(block.text)}</p>
+                    <div class="turn-subturns hidden">${subHtml}</div>
+                  </div>
+                `;
+              }
+
+              const isDominant =
+                !block.isUnresolved &&
+                block.speaker.trim().toLowerCase() === dominantLower;
+              const rowCls = block.isUnresolved
+                ? 'turn-row turn-row-other'
+                : isDominant
+                  ? 'turn-row turn-row-dominant'
+                  : 'turn-row turn-row-guest';
+              const spkCls = block.isUnresolved
+                ? 'turn-speaker turn-speaker-other'
+                : isDominant
+                  ? 'turn-speaker turn-speaker-dominant'
+                  : 'turn-speaker turn-speaker-guest';
+
+              return `
+                <div class="${rowCls}">
+                  <div class="turn-head">
+                    <span class="${spkCls}">${escapeHtml(block.speaker)}</span>
+                    ${renderTimestampLink(block.start)}
+                  </div>
+                  <p class="turn-text">${escapeHtml(block.text)}</p>
+                </div>
+              `;
+            })
+            .join('');
+
+          bodyHtml = `<div class="clip-dialogue">${blocksHtml}</div>`;
+        } else {
+          bodyHtml = `<p class="clip-text">${escapeHtml(chunk.text_content)}</p>`;
+        }
+
         return `
           <article id="clip-${num}" class="clip-card" data-chunk-id="${chunk.id}">
             <div class="clip-top">
               <div class="clip-badges">
                 <span class="clip-num mono">${num}</span>
                 <span class="speaker-badge">${escapeHtml(chunk.speaker_name)}</span>
+                ${multiBadge}
                 <span class="ep-title" title="${escapeHtml(epLabel)}">${escapeHtml(epLabel)}</span>
               </div>
               <span class="sim-badge mono" title="Timestamp and cosine similarity">${startLabel}–${endLabel} · ${matchPct}%</span>
             </div>
-            <p class="clip-text">${escapeHtml(chunk.text_content)}</p>
+            ${bodyHtml}
             <div class="clip-footer">
               <div class="clip-actions">
                 ${ytBtn}
@@ -506,7 +631,7 @@ const exampleQueries = [
                 ${speakerOptions}
                 <option value="__other__">Other / Guest...</option>
               </select>
-              <input type="text" name="custom_speaker" class="suggest-custom hidden" placeholder="Guest name..." maxlength="128" />
+              <input type="text" name="custom_speaker" class="suggest-custom hidden" placeholder="Guest name..." maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9 .'\-]{0,47}" title="Letters, numbers, spaces, periods, apostrophes, and hyphens only (max 48 characters)" />
               <button type="submit" class="suggest-submit">Submit</button>
               <button type="button" class="suggest-cancel">Cancel</button>
               <span class="suggest-status"></span>
@@ -617,15 +742,17 @@ const exampleQueries = [
 
       if (eventName === 'sources') {
         loadingState.classList.add('hidden');
+        const sources: ChunkResult[] = Array.isArray(data.sources) ? data.sources : [];
+        currentSourceCount = sources.length;
         answerModel.textContent = data.model || 'gpt-4o-mini';
-        answerBody.innerHTML = formatAnswerWithCitations('', true);
+        renderAnswerDom('', true, currentSourceCount);
         answerSection.classList.remove('hidden');
-        renderClips(data.sources || []);
+        renderClips(sources);
       } else if (eventName === 'token') {
         accumulatedAnswer += data.token || '';
-        answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, true);
+        renderAnswerDom(accumulatedAnswer, true, currentSourceCount);
       } else if (eventName === 'done') {
-        answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, false);
+        renderAnswerDom(accumulatedAnswer, false, currentSourceCount);
       } else if (eventName === 'error') {
         throw new Error(data.detail || 'Streaming error from Query API.');
       }
@@ -646,7 +773,7 @@ const exampleQueries = [
     if (buffer.trim()) {
       handleEvent(buffer);
     }
-    answerBody.innerHTML = formatAnswerWithCitations(accumulatedAnswer, false);
+    renderAnswerDom(accumulatedAnswer, false, currentSourceCount);
   }
 
   async function runSearch(query: string) {
@@ -793,6 +920,21 @@ const exampleQueries = [
 
   clipsList.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
+    const expandBtn = target.closest<HTMLButtonElement>('.turn-expand-btn');
+    if (expandBtn) {
+      const row = expandBtn.closest('.turn-row-multi');
+      const summary = row?.querySelector('.turn-multi-summary');
+      const subturns = row?.querySelector('.turn-subturns');
+      if (summary && subturns) {
+        const willExpand = subturns.classList.contains('hidden');
+        subturns.classList.toggle('hidden', !willExpand);
+        summary.classList.toggle('hidden', willExpand);
+        expandBtn.setAttribute('aria-expanded', String(willExpand));
+        const count = expandBtn.dataset.turnCount || '';
+        expandBtn.textContent = willExpand ? 'Hide turns' : `Show ${count} turns`;
+      }
+      return;
+    }
     const toggleBtn = target.closest<HTMLButtonElement>('.suggest-toggle');
     if (toggleBtn) {
       const card = toggleBtn.closest('.clip-card');
@@ -1336,6 +1478,14 @@ const exampleQueries = [
     margin-bottom: 0;
   }
 
+  .answer-disclaimer {
+    margin-top: 0.9rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.74rem;
+    color: var(--text-muted);
+  }
+
   .answer-body :global(.cite-pill) {
     display: inline-flex;
     align-items: center;
@@ -1456,6 +1606,16 @@ const exampleQueries = [
     border-radius: 999px;
   }
 
+  .clips-list :global(.multi-speaker-badge) {
+    font-size: 0.72rem;
+    font-weight: 500;
+    background: var(--surface-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+  }
+
   .clips-list :global(.ep-title) {
     font-size: 0.8rem;
     color: var(--text-muted);
@@ -1475,6 +1635,117 @@ const exampleQueries = [
     color: var(--text-secondary);
     line-height: 1.65;
     margin-bottom: 0.8rem;
+  }
+
+  .clips-list :global(.clip-dialogue) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .clips-list :global(.turn-row) {
+    padding: 0.2rem 0 0.2rem 0.72rem;
+    border-left: 2px solid var(--border-strong);
+  }
+
+  .clips-list :global(.turn-row-dominant) {
+    border-left-color: var(--accent-green-border);
+  }
+
+  .clips-list :global(.turn-row-guest) {
+    border-left-color: var(--accent-blue);
+  }
+
+  .clips-list :global(.turn-row-other) {
+    border-left-color: var(--border);
+  }
+
+  .clips-list :global(.turn-row-multi) {
+    background: var(--surface-subtle);
+    border-left: 2px dashed var(--border-strong);
+    border-radius: 0 8px 8px 0;
+    padding: 0.42rem 0.65rem 0.45rem 0.72rem;
+  }
+
+  .clips-list :global(.turn-head) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 0.16rem;
+  }
+
+  .clips-list :global(.turn-speaker) {
+    font-size: 0.76rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+
+  .clips-list :global(.turn-speaker-dominant) {
+    color: var(--accent-green);
+  }
+
+  .clips-list :global(.turn-speaker-guest) {
+    color: var(--accent-blue);
+  }
+
+  .clips-list :global(.turn-speaker-other) {
+    color: var(--text-muted);
+  }
+
+  .clips-list :global(.turn-speaker-multi) {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
+  .clips-list :global(.turn-ts),
+  .clips-list :global(.turn-ts-plain) {
+    font-size: 0.71rem;
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .clips-list :global(.turn-ts:hover) {
+    color: var(--accent-blue);
+    text-decoration: underline;
+  }
+
+  .clips-list :global(.turn-expand-btn) {
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.05rem 0.48rem;
+    font-size: 0.7rem;
+    font-family: inherit;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .clips-list :global(.turn-expand-btn:hover) {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .clips-list :global(.turn-text) {
+    font-size: 0.89rem;
+    color: var(--text-secondary);
+    line-height: 1.58;
+    margin: 0;
+  }
+
+  .clips-list :global(.turn-subturns) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    margin-top: 0.42rem;
+    padding-top: 0.42rem;
+    border-top: 1px dashed var(--border);
+  }
+
+  .clips-list :global(.turn-subrow) {
+    padding-left: 0.25rem;
   }
 
   .clips-list :global(.clip-footer) {

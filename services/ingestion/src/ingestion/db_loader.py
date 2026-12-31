@@ -11,6 +11,8 @@ import argparse
 import json
 import math
 import os
+import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -74,6 +76,8 @@ def init_schema(conn: psycopg.Connection) -> None:
         "005_query_logs.sql",
         "006_security_hardening.sql",
         "007_query_log_details.sql",
+        "008_speaker_name_constraints.sql",
+        "010_chunk_turns.sql",
     ]
     with conn.cursor() as cur:
         for fname in sql_files:
@@ -90,6 +94,25 @@ def create_hnsw_index(conn: psycopg.Connection) -> None:
     print("Created HNSW vector index (idx_chunks_embedding_hnsw).")
 
 
+_TITLE_WHITESPACE_RE = re.compile(r"\s+")
+_TITLE_DISALLOWED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co"})
+_MAX_EPISODE_TITLE_LEN = 200
+
+
+def _sanitize_episode_title(raw: Optional[str]) -> Optional[str]:
+    """Strip invisible/control characters and angle brackets from external YouTube titles."""
+    if not raw:
+        return None
+    normalized = unicodedata.normalize("NFKC", str(raw))
+    cleaned = "".join(
+        ch
+        for ch in normalized
+        if unicodedata.category(ch) not in _TITLE_DISALLOWED_CATEGORIES and ch not in "<>"
+    )
+    cleaned = _TITLE_WHITESPACE_RE.sub(" ", cleaned).strip()[:_MAX_EPISODE_TITLE_LEN]
+    return cleaned or None
+
+
 def fetch_youtube_title(episode_id: str, timeout: float = 5.0) -> Optional[str]:
     """Fetch the YouTube video title via YouTube's public oEmbed endpoint."""
     watch_url = f"https://www.youtube.com/watch?v={episode_id}"
@@ -100,8 +123,7 @@ def fetch_youtube_title(episode_id: str, timeout: float = 5.0) -> Optional[str]:
     try:
         with urllib.request.urlopen(oembed_url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            title = str(data.get("title", "")).strip()
-            return title or None
+            return _sanitize_episode_title(data.get("title", ""))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
         return None
 
@@ -162,7 +184,7 @@ def load_episode_json(
         return 0
 
     duration_seconds = float(segments[-1].get("end") or 0.0)
-    title = (payload.get("title") or "").strip() or fetch_youtube_title(episode_id)
+    title = _sanitize_episode_title(payload.get("title")) or fetch_youtube_title(episode_id)
     published_at = payload.get("published_at")
     print(f"\nProcessing episode {episode_id} ({len(segments)} segments, {duration_seconds:.1f}s)...")
 
@@ -198,6 +220,7 @@ def load_episode_json(
         for idx, (chunk, embedding) in enumerate(zip(chunks, chunk_embeddings)):
             meta = chunk["metadata"]
             text_content = chunk["text_content"]
+            turns_json = json.dumps(chunk["turns"], ensure_ascii=False) if chunk.get("turns") else None
             rows.append(
                 (
                     episode_id,
@@ -210,6 +233,7 @@ def load_episode_json(
                     meta.get("youtube_timestamp_url"),
                     meta.get("split_reason", "semantic"),
                     chunker._count_tokens(text_content),
+                    turns_json,
                 )
             )
 
@@ -225,9 +249,10 @@ def load_episode_json(
                 end_time,
                 youtube_timestamp_url,
                 split_reason,
-                token_count
+                token_count,
+                turns
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
             ON CONFLICT (episode_id, chunk_index) DO UPDATE
                 SET text_content = EXCLUDED.text_content,
                     embedding = EXCLUDED.embedding,
@@ -236,7 +261,8 @@ def load_episode_json(
                     end_time = EXCLUDED.end_time,
                     youtube_timestamp_url = EXCLUDED.youtube_timestamp_url,
                     split_reason = EXCLUDED.split_reason,
-                    token_count = EXCLUDED.token_count
+                    token_count = EXCLUDED.token_count,
+                    turns = EXCLUDED.turns
             """,
             rows,
         )
