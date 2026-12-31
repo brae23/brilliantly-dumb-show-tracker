@@ -83,6 +83,11 @@ resource "aws_lambda_function" "query_api" {
     aws_iam_role_policy_attachment.lambda_basic_execution,
     aws_iam_role_policy.lambda_ssm_read,
   ]
+
+  # CI/CD (GitHub Actions) owns immutable image_uri rollouts after initial provisioning
+  lifecycle {
+    ignore_changes = [image_uri]
+  }
 }
 
 # Function URL with RESPONSE_STREAM enables real-time SSE token streaming (/query/stream).

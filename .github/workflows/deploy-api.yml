@@ -1,0 +1,78 @@
+name: Deploy Query API to AWS Lambda
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "services/query_api/**"
+      - ".github/workflows/deploy-api.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-api-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  ECR_REPOSITORY: bds-rag-prod-query-api
+  LAMBDA_FUNCTION_NAME: bds-rag-prod-query-api
+
+jobs:
+  test-and-deploy:
+    name: Test, Build & Deploy Query API
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "services/query_api/uv.lock"
+
+      - name: Run Query API unit tests
+        working-directory: services/query_api
+        run: uv run --frozen pytest tests -v
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image to ECR
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          LATEST_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:latest"
+          docker build --provenance=false \
+            -t "${IMAGE_URI}" \
+            -t "${LATEST_URI}" \
+            services/query_api
+          docker push "${IMAGE_URI}"
+          docker push "${LATEST_URI}"
+          echo "image_uri=${IMAGE_URI}" >> "${GITHUB_OUTPUT}"
+
+      - name: Update AWS Lambda function image
+        run: |
+          aws lambda update-function-code \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}" \
+            --image-uri "${{ steps.build-image.outputs.image_uri }}"
+          aws lambda wait function-updated-v2 \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}"

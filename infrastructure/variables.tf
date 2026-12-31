@@ -81,3 +81,9 @@ variable "extra_cors_origins" {
   type        = list(string)
   default     = []
 }
+
+variable "github_repository" {
+  description = "GitHub owner/repo allowed to assume the OIDC deploy role from refs/heads/main."
+  type        = string
+  default     = "brae23/brilliantly-dumb-show-tracker"
+}
