@@ -42,6 +42,7 @@ jobs:
         run: uv run --frozen pytest tests -v
 
       - name: Configure AWS credentials via OIDC
+        # Assumes bds-rag-prod-github-deploy-role via GitHub OIDC (immutable repo sub claim)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}

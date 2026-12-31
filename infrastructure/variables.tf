@@ -87,3 +87,9 @@ variable "github_repository" {
   type        = string
   default     = "brae23/brilliantly-dumb-show-tracker"
 }
+
+variable "github_oidc_immutable_sub" {
+  description = "Exact GitHub OIDC sub claim with immutable owner/repo IDs (e.g. repo:owner@id/repo@id:ref:refs/heads/main)."
+  type        = string
+  default     = "repo:brae23@65835722/brilliantly-dumb-show-tracker@1318479558:ref:refs/heads/main"
+}
