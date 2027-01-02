@@ -18,7 +18,7 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 # --- Runtime Stage ---
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.15-slim-bookworm AS runtime
 
 # AWS Lambda Web Adapter enables running FastAPI + uvicorn + SSE streaming on Lambda with zero code changes
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.8.4 /lambda-adapter /opt/extensions/lambda-adapter
