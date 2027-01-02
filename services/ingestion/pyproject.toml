@@ -15,7 +15,7 @@ dependencies = [
     "numpy<2.0.0",
     "yt-dlp",
     "huggingface_hub<1.0.0",
-    "setuptools<81",
+    "setuptools<85",
     "whisperx",
     "openai",
     "tiktoken",
