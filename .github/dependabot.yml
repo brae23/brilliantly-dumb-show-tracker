@@ -1,0 +1,107 @@
+version: 2
+updates:
+  # Root Node.js packages (@neon/config, @neon/env)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+      - "npm"
+    groups:
+      root-npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Frontend Astro SSG + Cloudflare Pages Functions
+  - package-ecosystem: "npm"
+    directory: "/apps/web"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+      - "web"
+    groups:
+      web-npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Production FastAPI Query API (Python managed by uv)
+  # Note: /services/ingestion is intentionally omitted from automated Dependabot PRs
+  # to avoid breaking pinned local-GPU ML deps (torch==2.5.1+cu121, numpy<2, setuptools<81).
+  # Ingestion CVEs are still reported nightly by the non-blocking `deps-ingestion` CI job.
+  - package-ecosystem: "uv"
+    directory: "/services/query_api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+      - "python"
+    groups:
+      query-api-python-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Production Query API Docker base images
+  - package-ecosystem: "docker"
+    directory: "/services/query_api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "security"
+      - "docker"
+
+  # Terraform AWS infrastructure providers
+  - package-ecosystem: "terraform"
+    directory: "/infrastructure"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "security"
+      - "terraform"
+
+  # GitHub Actions workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+      - "ci"
+    groups:
+      github-actions-updates:
+        patterns:
+          - "*"

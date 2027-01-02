@@ -1,0 +1,520 @@
+name: Security Scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Nightly at 07:00 UTC (2:00 AM EST / 3:00 AM EDT)
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TRIVY_VERSION: "0.70.0"
+  GITLEAKS_VERSION: "8.30.1"
+  TRIVY_SEVERITY: "HIGH,CRITICAL"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Production Dependencies (Blocking: HIGH & CRITICAL)
+  #    Covers root package-lock.json, apps/web/package-lock.json, and
+  #    services/query_api/uv.lock (plus any future non-ingestion packages).
+  # ---------------------------------------------------------------------------
+  deps-prod:
+    name: Production Dependencies (npm + uv)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy CLI (checksum-verified)
+        run: |
+          set -euo pipefail
+          ARCHIVE="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          grep -E "[[:space:]]+${ARCHIVE}$" "${CHECKSUMS}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" trivy
+          sudo mv trivy /usr/local/bin/trivy
+          rm -f "${ARCHIVE}" "${CHECKSUMS}"
+          trivy --version
+
+      - name: Scan production lockfiles (HIGH & CRITICAL)
+        id: scan
+        run: |
+          set -euo pipefail
+          trivy fs \
+            --scanners vuln \
+            --include-dev-deps \
+            --severity "${TRIVY_SEVERITY}" \
+            --ignorefile .trivyignore.yaml \
+            --skip-dirs services/ingestion \
+            --skip-dirs infrastructure \
+            --skip-dirs .agents \
+            --skip-dirs docs \
+            --skip-dirs data \
+            --format json \
+            --output trivy-deps-prod.json \
+            .
+
+          trivy convert --format table trivy-deps-prod.json
+          trivy convert --format sarif --output trivy-deps-prod.sarif trivy-deps-prod.json
+
+          COUNT=$(jq '[(.Results // [])[] | (.Vulnerabilities // [])[]] | length' trivy-deps-prod.json)
+          echo "vuln_count=${COUNT}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## Production Dependencies Scan (HIGH / CRITICAL)"
+            if [ "${COUNT}" -eq 0 ]; then
+              echo "✅ No HIGH or CRITICAL vulnerabilities detected in root npm, \`apps/web\`, or \`services/query_api\`."
+            else
+              echo "❌ Found **${COUNT}** HIGH/CRITICAL vulnerability finding(s)."
+              echo ""
+              echo "| Target | Package | Installed | Fixed | Severity | CVE |"
+              echo "| --- | --- | --- | --- | --- | --- |"
+              jq -r '
+                (.Results // [])[] as $r |
+                ($r.Vulnerabilities // [])[] |
+                "| `\($r.Target)` | `\(.PkgName)` | `\(.InstalledVersion)` | `\(.FixedVersion // "none")` | **\(.Severity)** | [\(.VulnerabilityID)](\(.PrimaryURL // "")) |"
+              ' trivy-deps-prod.json
+              echo ""
+              echo "### Quick Local Remediation Commands"
+              echo '```bash'
+              echo "# Root npm"
+              echo "npm audit fix"
+              echo "# Frontend (apps/web)"
+              echo "npm --prefix apps/web audit fix"
+              echo "# Query API (services/query_api)"
+              echo "cd services/query_api && uv lock --upgrade-package <pkg> && uv run --frozen pytest tests -v"
+              echo '```'
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload SARIF to GitHub Security tab
+        if: always() && hashFiles('trivy-deps-prod.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-deps-prod.sarif
+          category: trivy-deps-prod
+
+      - name: Upload scan report artifacts
+        if: always() && hashFiles('trivy-deps-prod.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-deps-prod
+          path: |
+            trivy-deps-prod.json
+            trivy-deps-prod.sarif
+          retention-days: 14
+
+      - name: Fail if HIGH or CRITICAL vulnerabilities found
+        if: steps.scan.outputs.vuln_count != '0'
+        run: |
+          echo "::error::Found ${{ steps.scan.outputs.vuln_count }} HIGH/CRITICAL vulnerability finding(s) in production dependencies. See Job Summary for remediation commands."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # 2. Local GPU Ingestion Pipeline (Non-blocking Warning: HIGH & CRITICAL)
+  #    Scans services/ingestion/uv.lock statically without downloading CUDA wheels.
+  # ---------------------------------------------------------------------------
+  deps-ingestion:
+    name: Ingestion Dependencies (Advisory / Non-blocking)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy CLI (checksum-verified)
+        run: |
+          set -euo pipefail
+          ARCHIVE="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          grep -E "[[:space:]]+${ARCHIVE}$" "${CHECKSUMS}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" trivy
+          sudo mv trivy /usr/local/bin/trivy
+          rm -f "${ARCHIVE}" "${CHECKSUMS}"
+
+      - name: Scan services/ingestion lockfile and Dockerfile (advisory)
+        run: |
+          set -euo pipefail
+          trivy fs \
+            --scanners vuln,misconfig \
+            --severity "${TRIVY_SEVERITY}" \
+            --ignorefile .trivyignore.yaml \
+            --format json \
+            --output trivy-deps-ingestion.json \
+            services/ingestion
+
+          trivy convert --format table trivy-deps-ingestion.json
+          trivy convert --format sarif --output trivy-deps-ingestion.sarif trivy-deps-ingestion.json
+
+          VULN_COUNT=$(jq '[(.Results // [])[] | (.Vulnerabilities // [])[]] | length' trivy-deps-ingestion.json)
+          MISCONFIG_COUNT=$(jq '[(.Results // [])[] | (.Misconfigurations // [])[] | select(.Status == "FAIL" or .Status == null)] | length' trivy-deps-ingestion.json)
+          TOTAL=$((VULN_COUNT + MISCONFIG_COUNT))
+
+          {
+            echo "## Ingestion Pipeline Scan (Advisory / Non-blocking)"
+            if [ "${TOTAL}" -eq 0 ]; then
+              echo "✅ No HIGH or CRITICAL findings detected in \`services/ingestion\`."
+            else
+              echo "⚠️ Found **${VULN_COUNT}** vulnerability finding(s) and **${MISCONFIG_COUNT}** misconfiguration finding(s) in \`services/ingestion\` (non-blocking due to pinned local-GPU ML stack)."
+              if [ "${VULN_COUNT}" -gt 0 ]; then
+                echo ""
+                echo "| Target | Package | Installed | Fixed | Severity | CVE |"
+                echo "| --- | --- | --- | --- | --- | --- |"
+                jq -r '
+                  (.Results // [])[] as $r |
+                  ($r.Vulnerabilities // [])[] |
+                  "| `\($r.Target)` | `\(.PkgName)` | `\(.InstalledVersion)` | `\(.FixedVersion // "none")` | **\(.Severity)** | [\(.VulnerabilityID)](\(.PrimaryURL // "")) |"
+                ' trivy-deps-ingestion.json
+              fi
+              if [ "${MISCONFIG_COUNT}" -gt 0 ]; then
+                echo ""
+                echo "| Target | Rule ID | Severity | Title |"
+                echo "| --- | --- | --- | --- |"
+                jq -r '
+                  (.Results // [])[] as $r |
+                  ($r.Misconfigurations // [])[] |
+                  select(.Status == "FAIL" or .Status == null) |
+                  "| `\($r.Target)` | `\(.ID)` | **\(.Severity)** | \(.Title) |"
+                ' trivy-deps-ingestion.json
+              fi
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${TOTAL}" -gt 0 ]; then
+            echo "::warning::Advisory: Found ${TOTAL} HIGH/CRITICAL finding(s) in services/ingestion (non-blocking). Review Job Summary."
+          fi
+
+      - name: Upload SARIF to GitHub Security tab
+        if: always() && hashFiles('trivy-deps-ingestion.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-deps-ingestion.sarif
+          category: trivy-deps-ingestion
+
+      - name: Upload scan report artifacts
+        if: always() && hashFiles('trivy-deps-ingestion.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-deps-ingestion
+          path: |
+            trivy-deps-ingestion.json
+            trivy-deps-ingestion.sarif
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # 3. Query API Container Image & Dockerfile (Blocking: HIGH & CRITICAL)
+  #    Builds services/query_api/Dockerfile locally (no AWS creds / ECR push)
+  #    and scans OS packages, AWS Lambda Web Adapter, and installed Python venv.
+  # ---------------------------------------------------------------------------
+  container-query-api:
+    name: Query API Container & Dockerfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy CLI (checksum-verified)
+        run: |
+          set -euo pipefail
+          ARCHIVE="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          grep -E "[[:space:]]+${ARCHIVE}$" "${CHECKSUMS}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" trivy
+          sudo mv trivy /usr/local/bin/trivy
+          rm -f "${ARCHIVE}" "${CHECKSUMS}"
+
+      - name: Build Query API Docker image locally
+        run: |
+          docker build --provenance=false -t query-api:security-scan services/query_api
+
+      - name: Scan container image and Dockerfile (HIGH & CRITICAL)
+        id: scan
+        run: |
+          set -euo pipefail
+          trivy image \
+            --scanners vuln \
+            --severity "${TRIVY_SEVERITY}" \
+            --ignorefile .trivyignore.yaml \
+            --format json \
+            --output trivy-container-image.json \
+            query-api:security-scan
+
+          trivy config \
+            --severity "${TRIVY_SEVERITY}" \
+            --ignorefile .trivyignore.yaml \
+            --format json \
+            --output trivy-container-config.json \
+            services/query_api/Dockerfile
+
+          trivy convert --format table trivy-container-image.json
+          trivy convert --format table trivy-container-config.json
+          trivy convert --format sarif --output trivy-container-image.sarif trivy-container-image.json
+          trivy convert --format sarif --output trivy-container-config.sarif trivy-container-config.json
+
+          VULN_COUNT=$(jq '[(.Results // [])[] | (.Vulnerabilities // [])[]] | length' trivy-container-image.json)
+          MISCONFIG_COUNT=$(jq '[(.Results // [])[] | (.Misconfigurations // [])[] | select(.Status == "FAIL" or .Status == null)] | length' trivy-container-config.json)
+          TOTAL=$((VULN_COUNT + MISCONFIG_COUNT))
+          echo "total_count=${TOTAL}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## Query API Container & Dockerfile Scan (HIGH / CRITICAL)"
+            if [ "${TOTAL}" -eq 0 ]; then
+              echo "✅ No HIGH or CRITICAL vulnerabilities or Dockerfile misconfigurations detected in \`services/query_api\`."
+            else
+              echo "❌ Found **${VULN_COUNT}** container vulnerability finding(s) and **${MISCONFIG_COUNT}** Dockerfile misconfiguration(s)."
+              if [ "${VULN_COUNT}" -gt 0 ]; then
+                echo ""
+                echo "| Target | Package | Installed | Fixed | Severity | CVE |"
+                echo "| --- | --- | --- | --- | --- | --- |"
+                jq -r '
+                  (.Results // [])[] as $r |
+                  ($r.Vulnerabilities // [])[] |
+                  "| `\($r.Target)` | `\(.PkgName)` | `\(.InstalledVersion)` | `\(.FixedVersion // "none")` | **\(.Severity)** | [\(.VulnerabilityID)](\(.PrimaryURL // "")) |"
+                ' trivy-container-image.json
+              fi
+              if [ "${MISCONFIG_COUNT}" -gt 0 ]; then
+                echo ""
+                echo "| Target | Rule ID | Severity | Title |"
+                echo "| --- | --- | --- | --- |"
+                jq -r '
+                  (.Results // [])[] as $r |
+                  ($r.Misconfigurations // [])[] |
+                  select(.Status == "FAIL" or .Status == null) |
+                  "| `\($r.Target)` | `\(.ID)` | **\(.Severity)** | \(.Title) |"
+                ' trivy-container-config.json
+              fi
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload container image SARIF to GitHub Security tab
+        if: always() && hashFiles('trivy-container-image.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-container-image.sarif
+          category: trivy-container-query-api-image
+
+      - name: Upload Dockerfile config SARIF to GitHub Security tab
+        if: always() && hashFiles('trivy-container-config.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-container-config.sarif
+          category: trivy-container-query-api-config
+
+      - name: Upload scan report artifacts
+        if: always() && hashFiles('trivy-container-image.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-container-query-api
+          path: |
+            trivy-container-image.json
+            trivy-container-image.sarif
+            trivy-container-config.json
+            trivy-container-config.sarif
+          retention-days: 14
+
+      - name: Fail if HIGH or CRITICAL container findings exist
+        if: steps.scan.outputs.total_count != '0'
+        run: |
+          echo "::error::Found ${{ steps.scan.outputs.total_count }} HIGH/CRITICAL finding(s) in services/query_api container or Dockerfile. See Job Summary."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # 4. Terraform IaC Misconfigurations (Blocking: HIGH & CRITICAL)
+  # ---------------------------------------------------------------------------
+  iac-terraform:
+    name: Terraform IaC (infrastructure/)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy CLI (checksum-verified)
+        run: |
+          set -euo pipefail
+          ARCHIVE="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          grep -E "[[:space:]]+${ARCHIVE}$" "${CHECKSUMS}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" trivy
+          sudo mv trivy /usr/local/bin/trivy
+          rm -f "${ARCHIVE}" "${CHECKSUMS}"
+
+      - name: Scan Terraform configurations (HIGH & CRITICAL)
+        id: scan
+        run: |
+          set -euo pipefail
+          trivy config \
+            --severity "${TRIVY_SEVERITY}" \
+            --ignorefile .trivyignore.yaml \
+            --format json \
+            --output trivy-iac-terraform.json \
+            infrastructure
+
+          trivy convert --format table trivy-iac-terraform.json
+          trivy convert --format sarif --output trivy-iac-terraform.sarif trivy-iac-terraform.json
+
+          COUNT=$(jq '[(.Results // [])[] | (.Misconfigurations // [])[] | select(.Status == "FAIL" or .Status == null)] | length' trivy-iac-terraform.json)
+          echo "misconfig_count=${COUNT}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## Terraform IaC Scan (HIGH / CRITICAL)"
+            if [ "${COUNT}" -eq 0 ]; then
+              echo "✅ No HIGH or CRITICAL Terraform misconfigurations detected in \`infrastructure/\`."
+            else
+              echo "❌ Found **${COUNT}** HIGH/CRITICAL Terraform misconfiguration(s)."
+              echo ""
+              echo "| File | Rule ID | Severity | Title | Resolution |"
+              echo "| --- | --- | --- | --- | --- |"
+              jq -r '
+                (.Results // [])[] as $r |
+                ($r.Misconfigurations // [])[] |
+                select(.Status == "FAIL" or .Status == null) |
+                "| `\($r.Target)` | [\(.ID)](\(.PrimaryURL // "")) | **\(.Severity)** | \(.Title) | \(.Resolution // "") |"
+              ' trivy-iac-terraform.json
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload SARIF to GitHub Security tab
+        if: always() && hashFiles('trivy-iac-terraform.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-iac-terraform.sarif
+          category: trivy-iac-terraform
+
+      - name: Upload scan report artifacts
+        if: always() && hashFiles('trivy-iac-terraform.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-iac-terraform
+          path: |
+            trivy-iac-terraform.json
+            trivy-iac-terraform.sarif
+          retention-days: 14
+
+      - name: Fail if HIGH or CRITICAL IaC misconfigurations found
+        if: steps.scan.outputs.misconfig_count != '0'
+        run: |
+          echo "::error::Found ${{ steps.scan.outputs.misconfig_count }} HIGH/CRITICAL Terraform misconfiguration(s) in infrastructure/. See Job Summary."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # 5. Secret Scanning (Blocking: Any Detected Secret)
+  #    Uses open-source Gitleaks CLI directly (no paid license required) with
+  #    --redact so secret values are never echoed to logs or job summaries.
+  # ---------------------------------------------------------------------------
+  secrets-scan:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks CLI (checksum-verified)
+        run: |
+          set -euo pipefail
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          CHECKSUMS="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          grep -E "[[:space:]]+${ARCHIVE}$" "${CHECKSUMS}" | sha256sum -c -
+          tar -xzf "${ARCHIVE}" gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+          rm -f "${ARCHIVE}" "${CHECKSUMS}"
+          gitleaks version
+
+      - name: Scan git history for leaked secrets
+        id: scan
+        run: |
+          set -euo pipefail
+          set +e
+          gitleaks git \
+            --config .gitleaks.toml \
+            --redact \
+            --verbose \
+            --report-format sarif \
+            --report-path gitleaks.sarif \
+            --exit-code 1 \
+            .
+          EXIT_CODE=$?
+          set -e
+
+          echo "exit_code=${EXIT_CODE}" >> "${GITHUB_OUTPUT}"
+
+          if [ -f gitleaks.sarif ]; then
+            COUNT=$(jq '[(.runs // [])[] | (.results // [])[]] | length' gitleaks.sarif)
+          else
+            COUNT=0
+          fi
+          echo "leak_count=${COUNT}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## Secrets Scan (Gitleaks)"
+            if [ "${EXIT_CODE}" -eq 0 ] && [ "${COUNT}" -eq 0 ]; then
+              echo "✅ No leaked secrets detected across git history."
+            else
+              echo "❌ Detected **${COUNT}** potential secret leak(s) (gitleaks exit code ${EXIT_CODE}). Values are redacted; rotate affected credentials immediately."
+              if [ -f gitleaks.sarif ] && [ "${COUNT}" -gt 0 ]; then
+                echo ""
+                echo "| Rule ID | File | Line | Commit |"
+                echo "| --- | --- | --- | --- |"
+                jq -r '
+                  (.runs // [])[] |
+                  (.results // [])[] |
+                  "| `\(.ruleId)` | `\(.locations[0].physicalLocation.artifactLocation.uri // "unknown")` | `\(.locations[0].physicalLocation.region.startLine // 0)` | `\(.partialFingerprints.commitSha // "n/a")` |"
+                ' gitleaks.sarif
+              fi
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload SARIF to GitHub Security tab
+        if: always() && hashFiles('gitleaks.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks-secrets
+
+      - name: Upload redacted SARIF report artifact
+        if: always() && hashFiles('gitleaks.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-secrets
+          path: gitleaks.sarif
+          retention-days: 14
+
+      - name: Fail if secrets were detected
+        if: steps.scan.outputs.exit_code != '0'
+        run: |
+          echo "::error::Gitleaks detected ${{ steps.scan.outputs.leak_count }} potential secret(s) (exit code ${{ steps.scan.outputs.exit_code }}). See Job Summary."
+          exit 1

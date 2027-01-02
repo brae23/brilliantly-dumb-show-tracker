@@ -1,0 +1,15 @@
+title = "brilliantly-dumb-show-tracker gitleaks config"
+
+[extend]
+# Extend Gitleaks' built-in default secret detection ruleset
+useDefault = true
+
+[allowlist]
+description = "Ignore deterministic lockfiles and example templates that contain no real secrets"
+paths = [
+  '''^package-lock\.json$''',
+  '''^apps/web/package-lock\.json$''',
+  '''^services/.+/uv\.lock$''',
+  '''^infrastructure/\.terraform\.lock\.hcl$''',
+  '''^infrastructure/terraform\.tfvars\.example$''',
+]

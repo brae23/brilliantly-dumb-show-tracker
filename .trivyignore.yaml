@@ -1,0 +1,27 @@
+# Time-boxed security scan exceptions for Trivy
+# Docs: https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
+#
+# Every exception MUST include:
+#   - id: CVE or AVD misconfiguration ID
+#   - paths: narrow file/lockfile path(s) where the exception applies
+#   - expired_at: YYYY-MM-DD expiry date so exceptions are re-evaluated automatically
+#   - statement: why the risk is accepted or mitigated in the meantime
+#
+# Example:
+# vulnerabilities:
+#   - id: CVE-2026-12345
+#     paths:
+#       - services/query_api/uv.lock
+#     expired_at: 2027-02-01
+#     statement: "No upstream fix yet; endpoint is protected by Cloudflare WAF and Neon Auth."
+#
+# misconfigurations:
+#   - id: AVD-AWS-0031
+#     paths:
+#       - infrastructure/ecr.tf
+#     expired_at: 2027-02-01
+#     statement: "Mutable :latest tag kept while migrating deploy-api.yml to SHA-only tags."
+
+vulnerabilities: []
+misconfigurations: []
+secrets: []
