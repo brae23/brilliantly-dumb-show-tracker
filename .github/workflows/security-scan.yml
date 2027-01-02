@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Trivy CLI (checksum-verified)
         run: |
@@ -106,14 +106,14 @@ jobs:
       - name: Upload SARIF to GitHub Security tab
         if: always() && hashFiles('trivy-deps-prod.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-deps-prod.sarif
           category: trivy-deps-prod
 
       - name: Upload scan report artifacts
         if: always() && hashFiles('trivy-deps-prod.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-deps-prod
           path: |
@@ -136,7 +136,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Trivy CLI (checksum-verified)
         run: |
@@ -206,14 +206,14 @@ jobs:
       - name: Upload SARIF to GitHub Security tab
         if: always() && hashFiles('trivy-deps-ingestion.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-deps-ingestion.sarif
           category: trivy-deps-ingestion
 
       - name: Upload scan report artifacts
         if: always() && hashFiles('trivy-deps-ingestion.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-deps-ingestion
           path: |
@@ -231,7 +231,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Trivy CLI (checksum-verified)
         run: |
@@ -312,7 +312,7 @@ jobs:
       - name: Upload container image SARIF to GitHub Security tab
         if: always() && hashFiles('trivy-container-image.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-container-image.sarif
           category: trivy-container-query-api-image
@@ -320,14 +320,14 @@ jobs:
       - name: Upload Dockerfile config SARIF to GitHub Security tab
         if: always() && hashFiles('trivy-container-config.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-container-config.sarif
           category: trivy-container-query-api-config
 
       - name: Upload scan report artifacts
         if: always() && hashFiles('trivy-container-image.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-container-query-api
           path: |
@@ -351,7 +351,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Trivy CLI (checksum-verified)
         run: |
@@ -404,14 +404,14 @@ jobs:
       - name: Upload SARIF to GitHub Security tab
         if: always() && hashFiles('trivy-iac-terraform.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-iac-terraform.sarif
           category: trivy-iac-terraform
 
       - name: Upload scan report artifacts
         if: always() && hashFiles('trivy-iac-terraform.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-iac-terraform
           path: |
@@ -435,7 +435,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -500,14 +500,14 @@ jobs:
       - name: Upload SARIF to GitHub Security tab
         if: always() && hashFiles('gitleaks.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks-secrets
 
       - name: Upload redacted SARIF report artifact
         if: always() && hashFiles('gitleaks.sarif') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-secrets
           path: gitleaks.sarif
